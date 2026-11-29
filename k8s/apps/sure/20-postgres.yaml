@@ -29,7 +29,9 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:17
+          # postgres:17 plus the pgvector extension; same Debian release (trixie) as the
+          # postgres:17 it replaces, so the data directory and its collations carry over
+          image: pgvector/pgvector:0.8.7-pg17-trixie
           ports:
             - name: postgres
               containerPort: 5432
