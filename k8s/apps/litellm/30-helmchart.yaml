@@ -1,0 +1,60 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: litellm
+spec:
+  chart: oci://ghcr.io/berriai/litellm/chart/litellm
+  version: 1.112.0
+  targetNamespace: litellm
+  set:
+    masterKey.secretName: litellm-secrets
+    database.writer.passwordSecret.name: litellm-secrets
+    gateway.envSecrets[0]: litellm-secrets
+    backend.envSecrets[0]: litellm-secrets
+  valuesContent: |-
+    fullnameOverride: litellm-proxy
+    image:
+      digest: sha256:7e26f198655a9c3f5e920a3de3f99cb6a12d8e9ace2fa6259a95909f1f208dcd
+    masterKey:
+      secretKey: LITELLM_MASTER_KEY
+    database:
+      writer:
+        host: postgres
+        dbname: litellm
+        passwordSecret:
+          usernameKey: POSTGRES_USER
+          passwordKey: POSTGRES_PASSWORD
+    ingress:
+      enabled: true
+      className: traefik
+      componentHosts:
+        ui: litellm.lab.alamst.me
+        backend: litellm-admin.lab.alamst.me
+        gateway: litellm-api.lab.alamst.me
+      tls:
+        - hosts: [litellm.lab.alamst.me, litellm-admin.lab.alamst.me, litellm-api.lab.alamst.me]
+    ui:
+      publicUrl: https://litellm.lab.alamst.me
+      backendUrl: https://litellm-admin.lab.alamst.me
+      resources:
+        requests: {cpu: 25m, memory: 32Mi}
+        limits: {memory: 128Mi}
+    backend:
+      gatewayUrl: https://litellm-api.lab.alamst.me
+      hpa: {enabled: false}
+      resources: &serverResources
+        requests: {cpu: 200m, memory: 1152Mi}
+        limits: {memory: 2Gi}
+    gateway:
+      hpa: {enabled: false}
+      resources: *serverResources
+      config:
+        proxy_config:
+          general_settings:
+            store_model_in_db: true
+            master_key: os.environ/LITELLM_MASTER_KEY
+          litellm_settings:
+            turn_off_message_logging: true
+    serviceAccounts:
+      backend: {automount: false}
+      gateway: {automount: false}
