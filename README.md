@@ -104,7 +104,7 @@ The private gateway is `https://litellm.lab.alamst.me/v1`. It offers `fast`
 (Claude Haiku 5.5), `strong` (Claude Sonnet 5.5), and `auto` for chat.
 `auto` classifies each request independently and sends the simple tier to Haiku.
 For a Nod task that spans multiple tool calls, select a fixed alias to keep the
-same model throughout. OpenAI Decisions uses `gpt-6-luna` on `POST /v1/decisions`.
+same model throughout.
 
 1. Copy `k8s/apps/litellm/secrets.env.example` to `secrets.env` in the same
    directory, set mode 600 and fill in the keys. Use a hex database password so
@@ -116,7 +116,11 @@ same model throughout. OpenAI Decisions uses `gpt-6-luna` on `POST /v1/decisions
 3. To issue application keys, run
    `kubectl -n litellm port-forward svc/litellm 4000:4000` and use a second
    terminal. The following commands assume `LITELLM_MASTER_KEY` is exported.
-   Each response includes a secret `key` to store in the corresponding client.
+   The first command creates a chat key. The second creates a key for permission
+   checks. When an app sends `POST /v1/decisions` with `"model": "gpt-6-luna"`,
+   this gateway forwards the check to OpenAI because
+   [the homelab config](k8s/apps/litellm/10-config.yaml) maps that name to
+   `openai/gpt-6-luna`. Store the returned `key` in the corresponding client.
 
 ```sh
 curl --fail-with-body -sS http://localhost:4000/key/generate \
