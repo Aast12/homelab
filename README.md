@@ -95,8 +95,6 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 ## LiteLLM model gateway
 
 Kustomize creates the `litellm` namespace for the gateway and PostgreSQL.
-Manage models in the LiteLLM dashboard. PostgreSQL stores the model definitions,
-application keys and spend records.
 
 1. Copy `k8s/apps/litellm/secrets.env.example` to `secrets.env` in the same
    directory, set mode 600 and fill in the gateway and database credentials.
