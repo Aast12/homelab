@@ -89,55 +89,28 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with nightly database dumps | `finance` | app secrets |
 | `k8s/apps/nubank-import` | Imports Nubank statement PDFs into Sure | `finance` | Sure API key, upload token |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
-| `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | provider keys and database credentials |
+| `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
 
 ## LiteLLM model gateway
 
-Kustomize creates the `litellm` namespace and places the gateway, PostgreSQL,
-and their generated configuration and credentials there. In `10-config.yaml`,
-`os.environ/ANTHROPIC_API_KEY` tells LiteLLM to read the variable from the
-gateway container. Kustomize builds the Secret from `secrets.env`, and the
-Deployment imports it with `envFrom`.
-
-The private gateway is `https://litellm.lab.alamst.me/v1`. It offers `fast`
-(Claude Haiku 5.5), `strong` (Claude Sonnet 5.5), and `auto` for chat.
-`auto` classifies each request independently and sends the simple tier to Haiku.
-For a Nod task that spans multiple tool calls, select a fixed alias to keep the
-same model throughout.
+Kustomize creates the `litellm` namespace for the gateway and PostgreSQL.
+Manage models in the LiteLLM dashboard. PostgreSQL stores the model definitions,
+application keys and spend records.
 
 1. Copy `k8s/apps/litellm/secrets.env.example` to `secrets.env` in the same
-   directory, set mode 600 and fill in the keys. Set `OPENROUTER_DECISION_MODEL`
-   to a Decisions model available to your OpenRouter account, such as
-   `typesafe/jev-1.14`. Use a hex database password so
-   it can be placed directly in a PostgreSQL URL. Retain the salt and back up the
-   PostgreSQL volume to preserve application keys and spend records.
-2. Run `k8s/lab.sh apply litellm` from a configured checkout. Wait for
-   `kubectl -n litellm rollout status deployment/litellm`. The cluster's usual
-   private DNS and TLS route makes the gateway reachable from host-native Nod.
-3. To issue application keys, run
-   `kubectl -n litellm port-forward svc/litellm 4000:4000` and use a second
-   terminal. The following commands assume `LITELLM_MASTER_KEY` is exported.
-   The first command creates a chat key. The second creates a key for permission
-   checks. An app requests `permission-check` on `POST /v1/decisions`.
-   LiteLLM sends that request to OpenRouter using `OPENROUTER_API_KEY`.
-   `OPENROUTER_DECISION_MODEL` selects the backend for that role. Store each
-   returned `key` in the corresponding client.
+   directory, set mode 600 and fill in the gateway and database credentials.
+   Use a hex database password so it can be placed directly in a PostgreSQL URL.
+   Retain the salt and back up the PostgreSQL volume.
+2. Run `k8s/lab.sh apply litellm` from a configured checkout, then
+   `kubectl -n litellm rollout status deployment/litellm`.
+3. Run `kubectl -n litellm port-forward svc/litellm 4000:4000` and open
+   `http://localhost:4000/ui/`. Add your models under **Models + Endpoints**
+   and issue an application key for the models that client may use.
 
-```sh
-curl --fail-with-body -sS http://localhost:4000/key/generate \
-  -H "Authorization: Bearer ${LITELLM_MASTER_KEY}" -H 'Content-Type: application/json' \
-  -d '{"models":["fast","strong","auto"],"allowed_routes":["/v1/models","/v1/chat/completions"]}'
-
-curl --fail-with-body -sS http://localhost:4000/key/generate \
-  -H "Authorization: Bearer ${LITELLM_MASTER_KEY}" -H 'Content-Type: application/json' \
-  -d '{"models":["permission-check"],"allowed_routes":["/v1/decisions"]}'
-```
-
-In Nod, add an **OpenAI-compatible** connection with the gateway URL and chat
-key. Choose `strong` for conversations, `fast` for routine schedules, and a
-model for work Nod starts on its own. The gateway records provider spend.
-Nod treats generic compatible models as unpriced and text-only.
+In Nod, add an **OpenAI-compatible** connection using
+`https://litellm.lab.alamst.me/v1` and the chat application key. Select the
+models you added for conversations, schedules and work Nod starts on its own.
 
 The three model selectors choose who performs work. The separate server setting
 `NOD_TRUST_MODEL` chooses who checks permission for an action, a strict read,
