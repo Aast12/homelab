@@ -107,7 +107,9 @@ For a Nod task that spans multiple tool calls, select a fixed alias to keep the
 same model throughout.
 
 1. Copy `k8s/apps/litellm/secrets.env.example` to `secrets.env` in the same
-   directory, set mode 600 and fill in the keys. Use a hex database password so
+   directory, set mode 600 and fill in the keys. Set `OPENROUTER_DECISION_MODEL`
+   to a Decisions model available to your OpenRouter account, such as
+   `typesafe/jev-1.14`. Use a hex database password so
    it can be placed directly in a PostgreSQL URL. Retain the salt and back up the
    PostgreSQL volume to preserve application keys and spend records.
 2. Run `k8s/lab.sh apply litellm` from a configured checkout. Wait for
@@ -117,10 +119,10 @@ same model throughout.
    `kubectl -n litellm port-forward svc/litellm 4000:4000` and use a second
    terminal. The following commands assume `LITELLM_MASTER_KEY` is exported.
    The first command creates a chat key. The second creates a key for permission
-   checks. When an app sends `POST /v1/decisions` with `"model": "gpt-6-luna"`,
-   this gateway forwards the check to OpenAI because
-   [the homelab config](k8s/apps/litellm/10-config.yaml) maps that name to
-   `openai/gpt-6-luna`. Store the returned `key` in the corresponding client.
+   checks. An app requests `permission-check` on `POST /v1/decisions`.
+   LiteLLM sends that request to OpenRouter using `OPENROUTER_API_KEY`.
+   `OPENROUTER_DECISION_MODEL` selects the backend for that role. Store each
+   returned `key` in the corresponding client.
 
 ```sh
 curl --fail-with-body -sS http://localhost:4000/key/generate \
@@ -129,7 +131,7 @@ curl --fail-with-body -sS http://localhost:4000/key/generate \
 
 curl --fail-with-body -sS http://localhost:4000/key/generate \
   -H "Authorization: Bearer ${LITELLM_MASTER_KEY}" -H 'Content-Type: application/json' \
-  -d '{"models":["gpt-6-luna"],"allowed_routes":["/v1/decisions"]}'
+  -d '{"models":["permission-check"],"allowed_routes":["/v1/decisions"]}'
 ```
 
 In Nod, add an **OpenAI-compatible** connection with the gateway URL and chat
@@ -140,9 +142,8 @@ Nod treats generic compatible models as unpriced and text-only.
 The three model selectors choose who performs work. The separate server setting
 `NOD_TRUST_MODEL` chooses who checks permission for an action, a strict read,
 or an approval reply. Its upstream default is `selected`, which uses the main
-model at its lowest reasoning level. The pinned upstream release sends native
-OpenAI decision requests to `api.openai.com`; adding a compatible chat
-connection alone does not change that address.
+model at its lowest reasoning level. Upstream Nod can send decision checks
+directly to OpenRouter. Its compatible chat connection configures chat only.
 
 ## Nod on a cluster node
 

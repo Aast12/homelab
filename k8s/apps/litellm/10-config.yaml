@@ -17,10 +17,11 @@ model_list:
           COMPLEX: strong
           REASONING: strong
         complexity_router_default_model: strong
-  - model_name: gpt-6-luna
+  - model_name: permission-check
     litellm_params:
-      model: openai/gpt-6-luna
-      api_key: os.environ/OPENAI_API_KEY
+      custom_llm_provider: openrouter
+      model: os.environ/OPENROUTER_DECISION_MODEL
+      api_key: os.environ/OPENROUTER_API_KEY
     model_info:
       mode: evaluation
 
