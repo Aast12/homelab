@@ -102,9 +102,9 @@ Kustomize creates the `litellm` namespace for the gateway and PostgreSQL.
    Retain the salt and back up the PostgreSQL volume.
 2. Run `k8s/lab.sh apply litellm` from a configured checkout, then
    `kubectl -n litellm rollout status deployment/litellm`.
-3. Run `kubectl -n litellm port-forward svc/litellm 4000:4000` and open
-   `http://localhost:4000/ui/`. Add your models under **Models + Endpoints**
-   and issue an application key for the models that client may use.
+3. Sign in to the [LiteLLM dashboard](https://litellm.lab.alamst.me/ui/).
+   Add your models under **Models + Endpoints** and issue an application key
+   for the models that client may use.
 
 In Nod, add an **OpenAI-compatible** connection using
 `https://litellm.lab.alamst.me/v1` and the chat application key. Select the

@@ -10,7 +10,7 @@ spec:
     - host: litellm.lab.alamst.me
       http:
         paths:
-          - path: /v1
+          - path: /
             pathType: Prefix
             backend:
               service:
