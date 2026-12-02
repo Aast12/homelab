@@ -4,12 +4,10 @@ namespace: litellm
 resources:
   - 00-namespace.yaml
   - 20-postgres.yaml
-  - 30-deployment.yaml
-  - 40-service.yaml
-  - 50-ingress.yaml
-configMapGenerator:
-  - name: litellm-config
-    files: [config.yaml=10-config.yaml]
+  - 30-helmchart.yaml
+configurations:
+  - helm-secret-references.yaml
 secretGenerator:
   - name: litellm-secrets
     envs: [secrets.env]
+    literals: [POSTGRES_USER=litellm]
