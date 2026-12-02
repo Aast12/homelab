@@ -52,7 +52,6 @@ spec:
         proxy_config:
           general_settings:
             store_model_in_db: true
-            master_key: os.environ/LITELLM_MASTER_KEY
           litellm_settings:
             turn_off_message_logging: true
     serviceAccounts:

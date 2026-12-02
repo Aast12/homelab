@@ -94,22 +94,11 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 
 ## LiteLLM model gateway
 
-1. Copy `k8s/apps/litellm/secrets.env.example` to `secrets.env` in the same
-   directory, set mode 600 and fill in the gateway and database credentials.
-2. Run `k8s/lab.sh apply litellm`.
-3. Sign in to the [LiteLLM dashboard](https://litellm.lab.alamst.me).
-   Add your models under **Models + Endpoints** and issue an application key
-   for the models that client may use.
+Sign in to the [dashboard](https://litellm.lab.alamst.me) as `admin` with
+`LITELLM_MASTER_KEY`. Add models under **Models + Endpoints** and create a virtual key for Nod.
 
-In Nod, add an **OpenAI-compatible** connection using
-`https://litellm-api.lab.alamst.me/v1` and the chat application key. Select the
-models you added for conversations, schedules and work Nod starts on its own.
-
-The three model selectors choose who performs work. The separate server setting
-`NOD_TRUST_MODEL` chooses who checks permission for an action, a strict read,
-or an approval reply. Its upstream default is `selected`, which uses the main
-model at its lowest reasoning level. Upstream Nod can send decision checks
-directly to OpenRouter. Its compatible chat connection configures chat only.
+In Nod, add an **OpenAI-compatible** connection with the base URL
+`https://litellm-api.lab.alamst.me/v1` and that virtual key.
 
 ## Nod on a cluster node
 
