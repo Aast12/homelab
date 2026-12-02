@@ -85,9 +85,18 @@ read_host() {
 }
 upload_helper() {
   valid_node "$1"
-  # Expand the temporary filename only in the remote root shell.
+  # Stage both files before publishing the helper that uses the override.
   # shellcheck disable=SC2016
-  "${SSH[@]}" "$SSH_USER@$1.local" 'sudo -n bash -c '\''umask 077; install -d -m 700 /opt/nod; f=$(mktemp /opt/nod/helper.XXXXXXXX); cat > "$f"; chmod 700 "$f"; mv "$f" /opt/nod/node.sh'\''' < "$HERE/node.sh"
+  tar -C "$HERE" -cf - node.sh compose.dns.yaml | "${SSH[@]}" "$SSH_USER@$1.local" 'sudo -n sh -c '\''set -eu
+    umask 077
+    install -d -m 700 /opt/nod
+    cd /opt/nod
+    stage=$(mktemp -d helper.XXXXXXXX)
+    trap "rm -rf -- $stage" EXIT
+    tar -xf - -C "$stage"
+    chmod 700 "$stage/node.sh"
+    mv "$stage/compose.dns.yaml" compose.dns.yaml
+    mv "$stage/node.sh" node.sh'\'''
 }
 node_ip() {
   valid_node "$1"

@@ -104,7 +104,7 @@ In Nod, add an **OpenAI-compatible** connection with the base URL
 
 Nod uses the pinned, unmodified upstream host-native Docker stack, not Kubernetes workloads or
 a new VM. Keep upstream resource limits; choose a node with enough capacity and move Nod when
-more capacity is needed.
+more capacity is needed. Nod’s server uses the Blocky resolver in `host/nod/compose.dns.yaml`.
 
 The private address is `https://<hostname>`, using the DNS hostname supplied in `NOD_HOSTNAME`
 and existing ingress TLS. Clients need DNS resolution and network access to that ingress.

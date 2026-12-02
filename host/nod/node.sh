@@ -88,6 +88,12 @@ health() {
     esac
   done
 }
+start_stack() {
+  # The pinned installer verifies the bundle and starts it with only compose.yaml.
+  quiet sh install.sh
+  quiet compose --file "$ROOT/compose.dns.yaml" up -d --no-deps --no-build --wait --wait-timeout 180 server
+  health
+}
 resources() { free -m; df -h /opt /var/lib; }
 port_free() {
   command -v ss >/dev/null || fail 'Requires iproute2 for port collision detection.'
@@ -202,8 +208,7 @@ PY
     fi
     [ ! -e fenced ] || fail 'Generation is fenced; use explicit rollback for preserved source only.'
     configure "$ip" "$3"
-    quiet sh install.sh
-    health
+    start_stack
     ln -sfn "$directory" "$ROOT/current"
     printf '%s\n' "$generation"
     ;;
@@ -237,8 +242,7 @@ PY
     quiet sh restore.sh "$BACKUPS/$id" "$generation"
     configure "$ip" "$4"
     [ ! -e fenced ] || fail 'Restore generation was fenced.'
-    quiet sh install.sh
-    health
+    start_stack
     ln -sfn "$directory" "$ROOT/current"
     ;;
   fence)
@@ -263,8 +267,7 @@ PY
   restart)
     instance "$1"; configure "$2" "$3"
     rm -f fenced
-    quiet sh install.sh
-    health
+    start_stack
     ln -sfn "$directory" "$ROOT/current"
     ;;
   *) fail 'Usage: node.sh status|current|preflight|receive-bundle|prepare|deploy|backup|stop-backup|export-backup|receive-backup|restore|fence|restart (controller supplies arguments).' ;;
