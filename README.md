@@ -94,6 +94,12 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 
 ## LiteLLM model gateway
 
+Kustomize creates the `litellm` namespace and places the gateway, PostgreSQL,
+and their generated configuration and credentials there. In `10-config.yaml`,
+`os.environ/ANTHROPIC_API_KEY` tells LiteLLM to read the variable from the
+gateway container. Kustomize builds the Secret from `secrets.env`, and the
+Deployment imports it with `envFrom`.
+
 The private gateway is `https://litellm.lab.alamst.me/v1`. It offers `fast`
 (Claude Haiku 5.5), `strong` (Claude Sonnet 5.5), and `auto` for chat.
 `auto` classifies each request independently and sends the simple tier to Haiku.
