@@ -9,6 +9,7 @@ spec:
   set:
     masterKey.secretName: litellm-secrets
     database.writer.passwordSecret.name: litellm-secrets
+    redis.passwordSecret.name: litellm-secrets
     gateway.envSecrets[0]: litellm-secrets
     backend.envSecrets[0]: litellm-secrets
   valuesContent: |-
@@ -24,6 +25,10 @@ spec:
         passwordSecret:
           usernameKey: POSTGRES_USER
           passwordKey: POSTGRES_PASSWORD
+    redis:
+      host: redis
+      passwordSecret:
+        passwordKey: REDIS_PASSWORD
     ingress:
       enabled: true
       className: traefik
