@@ -89,7 +89,32 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with nightly database dumps | `finance` | app secrets |
 | `k8s/apps/nubank-import` | Imports Nubank statement PDFs into Sure | `finance` | Sure API key, upload token |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
+| `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
+
+## LiteLLM model gateway
+
+Kustomize creates the `litellm` namespace for the gateway and PostgreSQL.
+
+1. Copy `k8s/apps/litellm/secrets.env.example` to `secrets.env` in the same
+   directory, set mode 600 and fill in the gateway and database credentials.
+   Use a hex database password so it can be placed directly in a PostgreSQL URL.
+   Retain the salt and back up the PostgreSQL volume.
+2. Run `k8s/lab.sh apply litellm` from a configured checkout, then
+   `kubectl -n litellm rollout status deployment/litellm`.
+3. Run `kubectl -n litellm port-forward svc/litellm 4000:4000` and open
+   `http://localhost:4000/ui/`. Add your models under **Models + Endpoints**
+   and issue an application key for the models that client may use.
+
+In Nod, add an **OpenAI-compatible** connection using
+`https://litellm.lab.alamst.me/v1` and the chat application key. Select the
+models you added for conversations, schedules and work Nod starts on its own.
+
+The three model selectors choose who performs work. The separate server setting
+`NOD_TRUST_MODEL` chooses who checks permission for an action, a strict read,
+or an approval reply. Its upstream default is `selected`, which uses the main
+model at its lowest reasoning level. Upstream Nod can send decision checks
+directly to OpenRouter. Its compatible chat connection configures chat only.
 
 ## Nod on a cluster node
 
