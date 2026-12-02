@@ -2,17 +2,39 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: litellm
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: litellm-dashboard-redirect@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [litellm.lab.alamst.me]
+    - hosts: [litellm.lab.alamst.me, litellm-api.lab.alamst.me]
   rules:
     - host: litellm.lab.alamst.me
       http:
         paths:
           - path: /
-            pathType: Prefix
-            backend:
+            pathType: Exact
+            backend: &gateway
               service:
                 name: litellm
                 port: {name: http}
+          - {path: /ui, pathType: Prefix, backend: *gateway}
+          - {path: /litellm-asset-prefix, pathType: Prefix, backend: *gateway}
+          - {path: /_next, pathType: Prefix, backend: *gateway}
+          - {path: /litellm/.well-known/litellm-ui-config, pathType: Exact, backend: *gateway}
+          - {path: /get_favicon, pathType: Exact, backend: *gateway}
+          - {path: /get_logo_url, pathType: Exact, backend: *gateway}
+          - {path: /get_image, pathType: Exact, backend: *gateway}
+    - host: litellm-api.lab.alamst.me
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: *gateway}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: dashboard-redirect
+spec:
+  redirectRegex:
+    regex: '^https?://litellm-api\.lab\.alamst\.me/(ui|_next|litellm-asset-prefix)([/?].*)?$'
+    replacement: 'https://litellm.lab.alamst.me/${1}${2}'

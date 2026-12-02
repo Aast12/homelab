@@ -20,6 +20,10 @@ spec:
           envFrom:
             - secretRef: {name: litellm-secrets}
           env:
+            - {name: DOCS_URL, value: /docs}
+            - {name: ROOT_REDIRECT_URL, value: /ui/}
+            - {name: PROXY_BASE_URL, value: https://litellm-api.lab.alamst.me}
+            - {name: LITELLM_CORS_ORIGINS, value: https://litellm.lab.alamst.me}
             - name: DATABASE_URL
               value: postgresql://litellm:$(POSTGRES_PASSWORD)@postgres:5432/litellm
           startupProbe:
