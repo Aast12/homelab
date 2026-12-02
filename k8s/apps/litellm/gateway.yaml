@@ -33,7 +33,7 @@ spec:
             httpGet: {path: /health/liveliness, port: http}
             periodSeconds: 20
           resources:
-            requests: {cpu: 200m, memory: 512Mi}
+            requests: {cpu: 200m, memory: 1152Mi}
             limits: {memory: 2Gi}
           volumeMounts:
             - {name: config, mountPath: /etc/litellm, readOnly: true}

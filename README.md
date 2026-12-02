@@ -127,6 +127,13 @@ key. Choose `strong` for conversations, `fast` for routine schedules, and a
 model for work Nod starts on its own. The gateway records provider spend.
 Nod treats generic compatible models as unpriced and text-only.
 
+The three model selectors choose who performs work. The separate server setting
+`NOD_TRUST_MODEL` chooses who checks permission for an action, a strict read,
+or an approval reply. Its upstream default is `selected`, which uses the main
+model at its lowest reasoning level. The pinned upstream release sends native
+OpenAI decision requests to `api.openai.com`; adding a compatible chat
+connection alone does not change that address.
+
 ## Nod on a cluster node
 
 Nod uses the pinned, unmodified upstream host-native Docker stack, not Kubernetes workloads or
