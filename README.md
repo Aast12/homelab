@@ -97,9 +97,7 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 1. Copy `k8s/apps/litellm/secrets.env.example` to `secrets.env` in the same
    directory, set mode 600 and fill in the gateway and database credentials.
    For an existing installation, reuse its `secrets.env` and PostgreSQL volume.
-2. Run `k8s/lab.sh apply litellm`. This installs the LiteLLM Helm chart in the
-   `litellm` namespace. During an upgrade from the single gateway, the script
-   retires it once the three chart deployments are ready.
+2. Run `k8s/lab.sh apply litellm`.
 3. Sign in to the [LiteLLM dashboard](https://litellm.lab.alamst.me).
    Add your models under **Models + Endpoints** and issue an application key
    for the models that client may use.

@@ -115,19 +115,6 @@ apply_dir() {
   echo "$out" | sed 's/^/  /'
 }
 
-retire_litellm_monolith() {
-  local old component
-  local legacy=(ingress/litellm service/litellm deployment/litellm)
-  old=$(kubectl -n litellm get "${legacy[@]}" --ignore-not-found -o name)
-  [[ -n $old ]] || return 0
-  kubectl -n litellm wait --for=create ingress/litellm-proxy --timeout=10m
-  for component in gateway backend ui; do
-    kubectl -n litellm wait --for=create "deployment/litellm-proxy-$component" --timeout=10m
-    kubectl -n litellm rollout status "deployment/litellm-proxy-$component" --timeout=10m
-  done
-  kubectl -n litellm delete "${legacy[@]}" --ignore-not-found
-}
-
 cmd_apply() {
   local strict=false apps=() a
   for a in "$@"; do
@@ -155,10 +142,7 @@ cmd_apply() {
     die "nothing applied (--strict)"
   fi
 
-  for d in "${todo[@]}"; do
-    echo "applying $d"; apply_dir "$here/$d"
-    if [[ $d == apps/litellm ]]; then retire_litellm_monolith; fi
-  done
+  for d in "${todo[@]}"; do echo "applying $d"; apply_dir "$here/$d"; done
   if ((${#skipped[@]})); then
     echo "skipped, not configured:"; printf '  %s\n' "${skipped[@]}"
   fi
