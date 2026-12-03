@@ -247,8 +247,8 @@ what Sure receives, without syncing:
 ## The Sure image
 
 The cluster runs `ghcr.io/aast12/homelab-sure`, built from `images/sure`: the Sure release pinned
-in its `Dockerfile`, plus an API to upload, read and correct account statements, which Sure v0.7.6
-only offers on its web page. The Nubank import files statements through it.
+in its `Dockerfile`, plus an API to upload, read and correct account statements; Sure's own API can't
+correct them. The Nubank import files statements through it.
 
 GitHub Actions builds it on every push that changes `images/sure`, and publishes it from `main`
 under the tag in `images/sure/TAG`. A published tag is never overwritten.

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Statement API for Sure versions that only have the web upload (v0.7.6).
+# Statement API with an update, which Sure's own API (since v0.7.7) lacks.
 # Built into the homelab Sure image (images/sure/Dockerfile).
 #
 #   POST  /api/v1/account_statements      file + account_id: stored and read by
@@ -9,8 +9,7 @@
 #   PATCH /api/v1/account_statements/:id  statement[period_start_on, period_end_on,
 #                                         opening_balance, closing_balance, currency]
 #
-# Create and show answer like Sure 0.7.7's own API ({data, meta: {duplicate}}),
-# so a client works against either. Update is ours: upstream has none.
+# Create and show answer like Sure's own ({data, meta: {duplicate}}).
 class Api::V1::HomelabStatementsController < Api::V1::BaseController
   before_action :ensure_read_scope, only: [ :show ]
   before_action :ensure_write_scope, only: [ :create, :update ]
