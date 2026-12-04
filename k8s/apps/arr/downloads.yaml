@@ -68,6 +68,14 @@ spec:
         - name: gluetun
           image: qmcgaw/gluetun:v3.41.3
           restartPolicy: Always
+          # A gluetun that crashed leaves its routing rules in the Pod's network,
+          # which outlives the container: the next start then fails on "adding
+          # IPv6 rule: file exists" and retries forever. Remove them before each
+          # start (not in postStart, which races gluetun adding its own).
+          command:
+            - /bin/sh
+            - -c
+            - while ip rule del table 51820 2>/dev/null; do :; done; while ip -6 rule del table 51820 2>/dev/null; do :; done; exec /gluetun-entrypoint
           securityContext:
             # shortcut for creating the tunnel and its firewall, as with
             # Jellyfin's GPU
