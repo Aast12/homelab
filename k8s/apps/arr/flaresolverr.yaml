@@ -4,6 +4,8 @@ kind: Deployment
 metadata:
   name: flaresolverr
   namespace: media
+  annotations:
+    lab.alamst.me/releases: flaresolverr=FlareSolverr/FlareSolverr
   labels:
     app.kubernetes.io/name: flaresolverr
 spec:

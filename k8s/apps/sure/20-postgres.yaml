@@ -16,6 +16,8 @@ kind: StatefulSet
 metadata:
   name: sure-postgres
   namespace: finance
+  annotations:
+    lab.alamst.me/releases: none
 spec:
   serviceName: sure-postgres
   replicas: 1

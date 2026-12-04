@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: sure-redis
   namespace: finance
+  annotations:
+    lab.alamst.me/releases: none
 spec:
   replicas: 1
   selector:

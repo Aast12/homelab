@@ -3,6 +3,10 @@ kind: Ingress
 metadata:
   name: audiobookshelf
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: home
+    lab.alamst.me/title: Audiobookshelf
+    lab.alamst.me/icon: "si:audiobookshelf"
 spec:
   ingressClassName: traefik
   tls:

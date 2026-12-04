@@ -5,6 +5,10 @@ kind: Ingress
 metadata:
   name: jellyfin
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: home
+    lab.alamst.me/title: Jellyfin
+    lab.alamst.me/icon: "si:jellyfin"
 spec:
   ingressClassName: traefik
   tls:

@@ -6,6 +6,8 @@ kind: Deployment
 metadata:
   name: nubank-import
   namespace: finance
+  annotations:
+    lab.alamst.me/releases: none
   labels:
     app.kubernetes.io/name: nubank-import
 spec:

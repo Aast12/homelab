@@ -30,6 +30,8 @@ kind: Deployment
 metadata:
   name: downloads
   namespace: media
+  annotations:
+    lab.alamst.me/releases: "qbittorrent=qbittorrent/qBittorrent nzbget=nzbgetcom/nzbget gluetun=qdm12/gluetun"
   labels:
     app.kubernetes.io/name: downloads
 spec:
@@ -183,15 +185,20 @@ spec:
       port: 6789
       targetPort: nzbget
 ---
+# One Ingress per app, so each has its own dashboard entry.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: downloads
+  name: qbittorrent
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: media
+    lab.alamst.me/title: qBittorrent
+    lab.alamst.me/icon: "si:qbittorrent"
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [qb.lab.alamst.me, nzbget.lab.alamst.me]
+    - hosts: [qb.lab.alamst.me]
   rules:
     - host: qb.lab.alamst.me
       http:
@@ -203,6 +210,21 @@ spec:
                 name: downloads
                 port:
                   name: qbittorrent
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nzbget
+  namespace: media
+  annotations:
+    lab.alamst.me/dashboard: media
+    lab.alamst.me/title: NZBGet
+    lab.alamst.me/icon: "sh:nzbget"
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [nzbget.lab.alamst.me]
+  rules:
     - host: nzbget.lab.alamst.me
       http:
         paths:

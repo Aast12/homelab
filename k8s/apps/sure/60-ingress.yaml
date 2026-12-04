@@ -3,6 +3,10 @@ kind: Ingress
 metadata:
   name: sure
   namespace: finance
+  annotations:
+    lab.alamst.me/dashboard: home
+    lab.alamst.me/title: Sure
+    lab.alamst.me/icon: "di:sure"
 spec:
   ingressClassName: traefik
   tls:

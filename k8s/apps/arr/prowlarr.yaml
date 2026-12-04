@@ -16,6 +16,8 @@ kind: Deployment
 metadata:
   name: prowlarr
   namespace: media
+  annotations:
+    lab.alamst.me/releases: prowlarr=Prowlarr/Prowlarr
   labels:
     app.kubernetes.io/name: prowlarr
 spec:
@@ -80,6 +82,10 @@ kind: Ingress
 metadata:
   name: prowlarr
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: media
+    lab.alamst.me/title: Prowlarr
+    lab.alamst.me/icon: "sh:prowlarr"
 spec:
   ingressClassName: traefik
   tls:

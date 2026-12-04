@@ -27,6 +27,11 @@ spec:
     ingress:
       enabled: true
       className: traefik
+      # The dashboard lists the ingress's first host, the UI.
+      annotations:
+        lab.alamst.me/dashboard: admin
+        lab.alamst.me/title: LiteLLM
+        lab.alamst.me/icon: "sh:litellm"
       componentHosts:
         ui: litellm.lab.alamst.me
         backend: litellm-admin.lab.alamst.me
@@ -39,14 +44,18 @@ spec:
       resources:
         requests: {cpu: 25m, memory: 32Mi}
         limits: {memory: 128Mi}
+      deploymentAnnotations: {lab.alamst.me/releases: none}
     backend:
       gatewayUrl: https://litellm-api.lab.alamst.me
       hpa: {enabled: false}
+      deploymentAnnotations: {lab.alamst.me/releases: none}
       resources: &serverResources
         requests: {cpu: 200m, memory: 1152Mi}
         limits: {memory: 2Gi}
     gateway:
       hpa: {enabled: false}
+      # The gateway stands for the image all three components run.
+      deploymentAnnotations: {lab.alamst.me/releases: gateway=BerriAI/litellm}
       resources: *serverResources
       config:
         proxy_config:

@@ -280,6 +280,26 @@ To move to a newer Sure:
 - **On the Pi:** a service in `core/docker-compose.yml` on the `proxy` network, with the labels
   `traefik.enable=true`, ``traefik.http.routers.<name>.rule=Host(`<name>.${DOMAIN}`)`` and
   `traefik.http.routers.<name>.entrypoints=websecure`.
+- **On the dashboard:** Glance finds apps by themselves. These keys go in an Ingress's
+  annotations (cluster) or a service's labels (Pi):
+  - `lab.alamst.me/dashboard`: the list it appears in, `home`, `media` or `admin`. Without it,
+    the app is not listed.
+  - `lab.alamst.me/title`: the name shown.
+  - `lab.alamst.me/icon`: the icon, such as `si:jellyfin`, `sh:lidarr`, `di:sure` or
+    `mdi:robot-outline`, as in Glance's monitor widget.
+  - `lab.alamst.me/url`: Pi services only. The cluster takes the Ingress's first host.
+- **For the outdated-versions widget:** the annotation `lab.alamst.me/releases` on a
+  Deployment, StatefulSet or DaemonSet, or the label on a Pi service, names the GitHub repository
+  whose releases each container follows:
+  - In the cluster, the value is `<container>=<owner>/<repo>`, separated by spaces when there
+    are several containers.
+  - On the Pi, the value is `<owner>/<repo>`.
+  - `none` leaves the workload out on purpose, such as a database pinned to a major version or
+    our own image.
+  - The version compared is the image tag, or the label `lab.alamst.me/version` when the image
+    has none.
+  - A workload with neither the annotation nor `none` shows under "Not tracked", so a missed one
+    is visible.
 
 ## Add a media node
 

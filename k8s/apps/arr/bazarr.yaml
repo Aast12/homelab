@@ -17,6 +17,8 @@ kind: Deployment
 metadata:
   name: bazarr
   namespace: media
+  annotations:
+    lab.alamst.me/releases: bazarr=morpheus65535/bazarr
   labels:
     app.kubernetes.io/name: bazarr
 spec:
@@ -83,6 +85,10 @@ kind: Ingress
 metadata:
   name: bazarr
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: media
+    lab.alamst.me/title: Bazarr
+    lab.alamst.me/icon: "sh:bazarr"
 spec:
   ingressClassName: traefik
   tls:

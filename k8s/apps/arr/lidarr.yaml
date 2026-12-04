@@ -16,6 +16,8 @@ kind: Deployment
 metadata:
   name: lidarr
   namespace: media
+  annotations:
+    lab.alamst.me/releases: lidarr=Lidarr/Lidarr
   labels:
     app.kubernetes.io/name: lidarr
 spec:
@@ -85,6 +87,10 @@ kind: Ingress
 metadata:
   name: lidarr
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: media
+    lab.alamst.me/title: Lidarr
+    lab.alamst.me/icon: "sh:lidarr"
 spec:
   ingressClassName: traefik
   tls:

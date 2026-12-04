@@ -12,6 +12,8 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: postgres
+  annotations:
+    lab.alamst.me/releases: none
 spec:
   serviceName: postgres
   replicas: 1
