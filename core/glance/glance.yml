@@ -379,7 +379,7 @@ pages:
                 .outdated .patch { order: 2; --level: hsl(50 95% 60%); }
                 .outdated .unknown { order: 3; --level: var(--color-text-subdue); }
                 .outdated .untracked { order: 5; }
-                .outdated .unknown span { overflow-wrap: anywhere; min-width: 0; }
+                .outdated .unknown span, .outdated .unknown .size-h6 { overflow-wrap: anywhere; min-width: 0; }
                 .outdated-dot { width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--level); flex-shrink: 0; }
                 .outdated-untracked-title { order: 4; display: none; }
                 .outdated:has(.untracked) .outdated-untracked-title { display: block; }
