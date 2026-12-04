@@ -114,7 +114,8 @@ the widgets that need them say so. Once the cluster and LiteLLM run:
    no model). Put it in `core/.env` as `LITELLM_GLANCE_KEY`.
 3. **Release lookups (optional).** A GitHub token with no permissions, as `GITHUB_TOKEN`, lifts
    GitHub's limit of 60 lookups an hour, which a few restarts of Glance can use up.
-4. On the Pi: `cd core && docker compose up -d glance`.
+4. On the Pi: `cd core && docker compose up -d --force-recreate glance` (Glance reads the CA only
+   when it starts).
 
 ## LiteLLM model gateway
 

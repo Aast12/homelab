@@ -75,7 +75,7 @@ x-apps: &apps
       {{- end }}
     </ul>
     {{- if ne $docker.Response.StatusCode 200 }}<p class="color-negative size-h6 margin-top-10">Pi apps unavailable: {{ $docker.Response.Status }}</p>{{ end }}
-    {{- if ne $ingresses.Response.StatusCode 200 }}<p class="color-negative size-h6 margin-top-10">Cluster apps unavailable: {{ $ingresses.Response.Status }}</p>{{ end }}
+    {{- if ne $ingresses.Response.StatusCode 200 }}<p class="color-negative size-h6 margin-top-10">Cluster apps unavailable: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $ingresses.Response.Status }}{{ end }}</p>{{ end }}
 
 pages:
   - name: Home
@@ -126,14 +126,15 @@ pages:
             title: AI cost · 30 days
             cache: 30m
             template: |
-              {{- /* 30 days: today and the 29 before it (696h); change with the title */ -}}
-              {{- $start := offsetNow "-696h" | formatTime "DateOnly" }}
-              {{- $end := now | formatTime "DateOnly" }}
+              {{- /* 30 days: today and the 29 before it; change with the title */ -}}
+              {{- $now := now }}
+              {{- $start := $now.AddDate 0 0 -29 | formatTime "DateOnly" }}
+              {{- $end := $now | formatTime "DateOnly" }}
               {{- $usage := "https://litellm-admin.${DOMAIN}/user/daily/activity/aggregated" }}
               {{- $auth := "Bearer ${LITELLM_GLANCE_KEY}" }}
               {{- $r := newRequest $usage | withHeader "Authorization" $auth | withParameter "start_date" $start | withParameter "end_date" $end | getResponse }}
               {{- if ne $r.Response.StatusCode 200 }}
-              <p class="color-negative">LiteLLM unavailable: {{ $r.Response.Status }}</p>
+              <p class="color-negative">LiteLLM unavailable: {{ if eq "${LITELLM_GLANCE_KEY}" "" }}set LITELLM_GLANCE_KEY in core/.env{{ else }}{{ $r.Response.Status }}{{ end }}</p>
               {{- else }}
               {{- /* Names become gjson path segments: escape gjson's special characters. */ -}}
               {{- $models := $r.JSON.Array "results.#.breakdown.models|@join|@keys" }}
@@ -211,7 +212,7 @@ pages:
                     | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
                     | getResponse }}
               {{- if ne $nodes.Response.StatusCode 200 }}
-              <p class="color-negative">Cluster unavailable: {{ $nodes.Response.Status }}</p>
+              <p class="color-negative">Cluster unavailable: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $nodes.Response.Status }}{{ end }}</p>
               {{- else }}
               {{- /* Quantities such as "323456789n" or "5393Mi" become numbers
                      through gjson literals ("!323456789"). */ -}}
@@ -307,6 +308,8 @@ pages:
               {{- /* an image's tag (digest dropped), or the version as given */ -}}
               {{- $image := replaceMatches "@.*$" "" $ref }}
               {{- $running := $ref }}
+              {{- /* an image pinned by digest alone has no version */ -}}
+              {{- if ne $image $ref }}{{ $running = "" }}{{ end }}
               {{- if findMatch ":[^/]*$" $image }}{{ $running = findSubmatch ":([^:/]+)$" $image }}{{ end }}
               {{- $core := findSubmatch "^\\D*?(\\d+(?:\\.\\d+){0,2})" $running }}
               {{- $req := newRequest (concat "https://api.github.com/repos/" $repo "/releases/latest") | withHeader "Accept" "application/vnd.github+json" }}
@@ -352,7 +355,7 @@ pages:
                     | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
                     | getResponse }}
               {{- if ne $res.Response.StatusCode 200 }}
-              <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster {{ . }}: {{ $res.Response.Status }}</span></li>
+              <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster {{ . }}: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $res.Response.Status }}{{ end }}</span></li>
               {{- end }}
               {{- range $res.JSON.Array "items" }}
               {{- $releases := .String "metadata.annotations.lab\\.alamst\\.me/releases" }}
@@ -390,7 +393,7 @@ pages:
                       | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
                       | getResponse }}
                 {{- if ne $nodes.Response.StatusCode 200 }}
-                <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster nodes: {{ $nodes.Response.Status }}</span></li>
+                <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster nodes: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $nodes.Response.Status }}{{ end }}</span></li>
                 {{- end }}
                 {{- /* every k3s version a node runs, so a half-done upgrade still shows */ -}}
                 {{- range unique "status.nodeInfo.kubeletVersion" ($nodes.JSON.Array "items") }}{{ template "check" (concat "k3s|" (.String "status.nodeInfo.kubeletVersion") "|k3s-io/k3s") }}{{ end }}

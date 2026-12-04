@@ -15,7 +15,9 @@ done
 data=$(get DATA_DIR)
 sudo mkdir -p "$data/traefik/letsencrypt" "$data/homeassistant" "$data/glance"
 # Glance mounts this file; until the cluster CA is in it, Docker must not make it a folder
-[[ -e $data/glance/k3s-ca.crt ]] || sudo touch "$data/glance/k3s-ca.crt"
+# (an earlier `docker compose up` may already have made one: remove it while empty)
+[[ -d $data/glance/k3s-ca.crt ]] && sudo rmdir "$data/glance/k3s-ca.crt"
+[[ -f $data/glance/k3s-ca.crt ]] || sudo touch "$data/glance/k3s-ca.crt"
 docker compose build --pull   # images built here start from the newest base image
 docker compose up -d
 

@@ -119,6 +119,8 @@ services:
     networks:
       - proxy
       - docker-api
+    depends_on:
+      - docker-api
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.glance.rule=Host(`${DOMAIN}`)"
