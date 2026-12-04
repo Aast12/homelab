@@ -4,7 +4,7 @@ metadata:
   name: sure-redis
   namespace: finance
   annotations:
-    lab.alamst.me/releases: none
+    lab.alamst.me/releases: redis=redis/redis
 spec:
   replicas: 1
   selector:

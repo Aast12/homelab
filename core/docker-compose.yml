@@ -106,11 +106,16 @@ services:
       # read by glance/glance.yml
       - DOMAIN=${DOMAIN}
       - WEATHER_LOCATION=${WEATHER_LOCATION}
-      - LITELLM_GLANCE_KEY=${LITELLM_GLANCE_KEY}
+      # optional: until they are set, the widgets that need them say so
+      - LITELLM_GLANCE_KEY=${LITELLM_GLANCE_KEY:-}
       - K8S_API=${K8S_API}
-      - K8S_TOKEN=${K8S_TOKEN}
+      - K8S_TOKEN=${K8S_TOKEN:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
     volumes:
       - ./glance:/app/config
+      # the k3s CA, so Glance verifies the cluster API before sending its token
+      # (Go also trusts every file in /etc/ssl/certs)
+      - ${DATA_DIR}/glance/k3s-ca.crt:/etc/ssl/certs/k3s-ca.crt:ro
     networks:
       - proxy
       - docker-api
@@ -119,8 +124,9 @@ services:
       - "traefik.http.routers.glance.rule=Host(`${DOMAIN}`)"
       - "traefik.http.routers.glance.entrypoints=websecure"
       - "lab.alamst.me/releases=glanceapp/glance"
-  # Read-only Docker API for Glance: it lists the Pi's containers (their images
-  # and labels) and refuses every other call. Reachable only on docker-api.
+  # Docker API for Glance: it lists the Pi's containers (their images and
+  # labels) and refuses every other call (docker-api/haproxy.cfg). Reachable
+  # only on the docker-api network.
   docker-api:
     container_name: docker-api
     image: lscr.io/linuxserver/socket-proxy:3.4.9
@@ -128,11 +134,9 @@ services:
     read_only: true
     tmpfs:
       - /run
-    environment:
-      - CONTAINERS=1
-      - POST=0
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./docker-api/haproxy.cfg:/templates/haproxy.cfg:ro
     networks:
       - docker-api
     labels:

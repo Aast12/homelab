@@ -58,10 +58,9 @@ x-apps: &apps
     {{- end }}
 
     {{- $group := .Options.StringOr "group" "" }}
-    {{- $docker := newRequest "http://docker-api:2375/containers/json" | getResponse }}
+    {{- $docker := newRequest "http://docker-api:2375/containers/json" | withParameter "all" "true" | getResponse }}
     {{- $ingresses := newRequest "${K8S_API}/apis/networking.k8s.io/v1/ingresses"
           | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
-          | withAllowInsecure true
           | getResponse }}
     <ul class="dynamic-columns list-gap-20 list-with-separator">
       {{- range $docker.JSON.Array "" }}
@@ -120,36 +119,24 @@ pages:
         widgets:
           # What reached each provider in the last 30 days, by the model that
           # actually ran: LiteLLM's per-model breakdown records the deployment's
-          # model, never a router name such as auto-router. A model's provider
-          # comes from asking LiteLLM for that model alone. Names are escaped
-          # for dots only, the one special character model names carry.
+          # model, never a router name such as auto-router. A model's spend per
+          # provider comes from asking LiteLLM for that model alone, so a model
+          # served by two providers is split between them.
           - type: custom-api
             title: AI cost · 30 days
             cache: 30m
             template: |
-              {{- $r := newRequest "https://litellm-admin.${DOMAIN}/user/daily/activity/aggregated"
-                    | withHeader "Authorization" "Bearer ${LITELLM_GLANCE_KEY}"
-                    | withParameter "start_date" (offsetNow "-696h" | formatTime "DateOnly")
-                    | withParameter "end_date" (now | formatTime "DateOnly")
-                    | getResponse }}
+              {{- /* 30 days: today and the 29 before it (696h); change with the title */ -}}
+              {{- $start := offsetNow "-696h" | formatTime "DateOnly" }}
+              {{- $end := now | formatTime "DateOnly" }}
+              {{- $usage := "https://litellm-admin.${DOMAIN}/user/daily/activity/aggregated" }}
+              {{- $auth := "Bearer ${LITELLM_GLANCE_KEY}" }}
+              {{- $r := newRequest $usage | withHeader "Authorization" $auth | withParameter "start_date" $start | withParameter "end_date" $end | getResponse }}
               {{- if ne $r.Response.StatusCode 200 }}
               <p class="color-negative">LiteLLM unavailable: {{ $r.Response.Status }}</p>
               {{- else }}
-              {{- $days := $r.JSON.Array "results" }}
-              {{- /* "|model=provider|" for every model in the period */ -}}
-              {{- $providerOf := "|" }}
-              {{- range $days }}{{ range .Array "breakdown.models|@keys" }}
-              {{- $m := .String "" }}
-              {{- if not (findMatch (concat "\\|" (replaceAll "." "\\." $m) "=") $providerOf) }}
-              {{- $one := newRequest "https://litellm-admin.${DOMAIN}/user/daily/activity/aggregated"
-                    | withHeader "Authorization" "Bearer ${LITELLM_GLANCE_KEY}"
-                    | withParameter "start_date" (offsetNow "-696h" | formatTime "DateOnly")
-                    | withParameter "end_date" (now | formatTime "DateOnly")
-                    | withParameter "model" $m
-                    | getResponse }}
-              {{- $providerOf = concat $providerOf $m "=" ($one.JSON.String "results.0.breakdown.providers|@keys|0") "|" }}
-              {{- end }}
-              {{- end }}{{ end }}
+              {{- /* Names become gjson path segments: escape gjson's special characters. */ -}}
+              {{- $models := $r.JSON.Array "results.#.breakdown.models|@join|@keys" }}
               <style>
                 .ai-cost-list { display: flex; flex-direction: column; gap: 1.2rem; }
                 .ai-cost-models { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem; padding-left: 1rem; border-left: 1px solid var(--color-separator); }
@@ -159,32 +146,31 @@ pages:
                 <div class="size-h6">{{ formatNumber ($r.JSON.Int "metadata.total_api_requests") }} requests</div>
               </div>
               <div class="ai-cost-list margin-top-15">
-                {{- $seenProviders := "|" }}
-                {{- range $days }}{{ range .Array "breakdown.providers|@keys" }}
+                {{- range $r.JSON.Array "results.#.breakdown.providers|@join|@keys" }}
                 {{- $p := .String "" }}
-                {{- $pKey := replaceAll "." "\\." $p }}
-                {{- if not (findMatch (concat "\\|" $pKey "\\|") $seenProviders) }}
-                {{- $seenProviders = concat $seenProviders $p "|" }}
+                {{- $pKey := replaceMatches "([.*?|#@!\\\\])" "\\$1" $p }}
                 {{- $pTotal := 0.0 }}
-                {{- range $days }}{{ $pTotal = add $pTotal (.Float (concat "breakdown.providers." $pKey ".metrics.spend")) }}{{ end }}
+                {{- range $r.JSON.Array (concat "results.#.breakdown.providers." $pKey ".metrics.spend") }}{{ $pTotal = add $pTotal (.Float "") }}{{ end }}
                 <div style="order: {{ toInt (mul $pTotal -100.0) }}">
                   <div class="flex justify-between size-h3 color-highlight"><span>{{ $p }}</span><span>&#36;{{ printf "%.2f" $pTotal }}</span></div>
                   <div class="ai-cost-models">
-                    {{- $seenModels := "|" }}
-                    {{- range $days }}{{ range .Array "breakdown.models|@keys" }}
+                    {{- range $models }}
                     {{- $m := .String "" }}
-                    {{- $mKey := replaceAll "." "\\." $m }}
-                    {{- if and (findMatch (concat "\\|" $mKey "=" $pKey "\\|") $providerOf) (not (findMatch (concat "\\|" $mKey "\\|") $seenModels)) }}
-                    {{- $seenModels = concat $seenModels $m "|" }}
+                    {{- $one := newRequest $usage | withHeader "Authorization" $auth | withParameter "start_date" $start | withParameter "end_date" $end | withParameter "model" $m | getResponse }}
+                    {{- if ne $one.Response.StatusCode 200 }}
+                    <div class="flex justify-between size-h6 color-negative"><span class="text-truncate">{{ $m }}</span><span title="{{ $one.Response.Status }}">unknown</span></div>
+                    {{- else }}
+                    {{- $spend := $one.JSON.Array (concat "results.#.breakdown.providers." $pKey ".metrics.spend") }}
+                    {{- if $spend }}
                     {{- $mTotal := 0.0 }}
-                    {{- range $days }}{{ $mTotal = add $mTotal (.Float (concat "breakdown.models." $mKey ".metrics.spend")) }}{{ end }}
+                    {{- range $spend }}{{ $mTotal = add $mTotal (.Float "") }}{{ end }}
                     <div class="flex justify-between size-h6" style="order: {{ toInt (mul $mTotal -100.0) }}"><span class="text-truncate">{{ $m }}</span><span class="color-highlight">&#36;{{ printf "%.2f" $mTotal }}</span></div>
                     {{- end }}
-                    {{- end }}{{ end }}
+                    {{- end }}
+                    {{- end }}
                   </div>
                 </div>
                 {{- end }}
-                {{- end }}{{ end }}
               </div>
               {{- end }}
 
@@ -220,11 +206,9 @@ pages:
             template: |
               {{- $nodes := newRequest "${K8S_API}/api/v1/nodes"
                     | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
-                    | withAllowInsecure true
                     | getResponse }}
               {{- $metrics := newRequest "${K8S_API}/apis/metrics.k8s.io/v1beta1/nodes"
                     | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
-                    | withAllowInsecure true
                     | getResponse }}
               {{- if ne $nodes.Response.StatusCode 200 }}
               <p class="color-negative">Cluster unavailable: {{ $nodes.Response.Status }}</p>
@@ -309,8 +293,8 @@ pages:
           # orange a minor one, yellow a patch. The colours are the --level
           # values below. An app counts as current when the release's tag or
           # title names its version (Sure titles "v2026.11.30 / v0.7.7").
-          # Unauthenticated GitHub allows 60 requests an hour; one refresh
-          # makes one per tracked app.
+          # One refresh makes one GitHub request per tracked app: without
+          # GITHUB_TOKEN, GitHub allows 60 an hour, which restarts can use up.
           - type: custom-api
             title: Outdated
             cache: 6h
@@ -320,20 +304,24 @@ pages:
               {{- $name := findSubmatch "^([^|]*)" . }}
               {{- $ref := findSubmatch "^[^|]*\\|([^|]*)" . }}
               {{- $repo := findSubmatch "^[^|]*\\|[^|]*\\|(.*)$" . }}
+              {{- /* an image's tag (digest dropped), or the version as given */ -}}
+              {{- $image := replaceMatches "@.*$" "" $ref }}
               {{- $running := $ref }}
-              {{- if findMatch ":" $ref }}{{ $running = findSubmatch ":([^:@/]+)(?:@.*)?$" $ref }}{{ end }}
+              {{- if findMatch ":[^/]*$" $image }}{{ $running = findSubmatch ":([^:/]+)$" $image }}{{ end }}
               {{- $core := findSubmatch "^\\D*?(\\d+(?:\\.\\d+){0,2})" $running }}
-              {{- $rel := newRequest (concat "https://api.github.com/repos/" $repo "/releases/latest") | withHeader "Accept" "application/vnd.github+json" | getResponse }}
-              {{- if or (ne $rel.Response.StatusCode 200) (eq $core "") }}
+              {{- $req := newRequest (concat "https://api.github.com/repos/" $repo "/releases/latest") | withHeader "Accept" "application/vnd.github+json" }}
+              {{- if ne "${GITHUB_TOKEN}" "" }}{{ $req = $req | withHeader "Authorization" "Bearer ${GITHUB_TOKEN}" }}{{ end }}
+              {{- $rel := $req | getResponse }}
+              {{- $tag := $rel.JSON.String "tag_name" }}
+              {{- if or (ne $rel.Response.StatusCode 200) (eq $core "") (eq $tag "") }}
               <li class="outdated-row unknown flex items-center gap-10">
                 <span class="outdated-dot"></span>
                 <div class="grow min-width-0">
                   <div class="color-highlight size-h4 text-truncate">{{ $name }}</div>
-                  <div class="size-h6">{{ if eq $core "" }}no version in "{{ $ref }}"{{ else }}{{ $repo }} releases: {{ $rel.Response.Status }}{{ end }}</div>
+                  <div class="size-h6">{{ if eq $core "" }}no version in "{{ $ref }}"{{ else if and (eq $rel.Response.StatusCode 403 429) (eq "${GITHUB_TOKEN}" "") }}GitHub rate limit; set GITHUB_TOKEN{{ else if ne $rel.Response.StatusCode 200 }}{{ $repo }} releases: {{ $rel.Response.Status }}{{ else }}{{ $repo }} has no release tag{{ end }}</div>
                 </div>
               </li>
               {{- else }}
-              {{- $tag := $rel.JSON.String "tag_name" }}
               {{- $named := findMatch (concat "(?:^|[^0-9.])v?" (replaceAll "." "\\." $core) "(?:[^0-9]|$)") (concat $tag " " ($rel.JSON.String "name")) }}
               {{- $level := "" }}
               {{- if not $named }}
@@ -362,10 +350,9 @@ pages:
               {{- define "workloads" }}
               {{- $res := newRequest (concat "${K8S_API}" .)
                     | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
-                    | withAllowInsecure true
                     | getResponse }}
               {{- if ne $res.Response.StatusCode 200 }}
-              <li class="unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">{{ . }}: {{ $res.Response.Status }}</span></li>
+              <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster {{ . }}: {{ $res.Response.Status }}</span></li>
               {{- end }}
               {{- range $res.JSON.Array "items" }}
               {{- $releases := .String "metadata.annotations.lab\\.alamst\\.me/releases" }}
@@ -389,6 +376,7 @@ pages:
                 .outdated .patch { order: 2; --level: hsl(50 95% 60%); }
                 .outdated .unknown { order: 3; --level: var(--color-text-subdue); }
                 .outdated .untracked { order: 5; }
+                .outdated .unknown span { overflow-wrap: anywhere; min-width: 0; }
                 .outdated-dot { width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--level); flex-shrink: 0; }
                 .outdated-untracked-title { order: 4; display: none; }
                 .outdated:has(.untracked) .outdated-untracked-title { display: block; }
@@ -396,19 +384,22 @@ pages:
                 .outdated:not(:has(.outdated-row)) .outdated-current { display: flex; }
               </style>
               <ul class="outdated">
-                <li class="outdated-current items-center gap-10"><span class="outdated-dot" style="--level: var(--color-positive)"></span>Everything is on its latest release</li>
+                <li class="outdated-current items-center gap-10"><span class="outdated-dot" style="--level: var(--color-positive)"></span>Every tracked app is on its latest release</li>
                 <li class="outdated-untracked-title size-h5 margin-top-10">NOT TRACKED</li>
                 {{- $nodes := newRequest "${K8S_API}/api/v1/nodes"
                       | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
-                      | withAllowInsecure true
                       | getResponse }}
-                {{- with $nodes.JSON.String "items.0.status.nodeInfo.kubeletVersion" }}{{ template "check" (concat "k3s|" . "|k3s-io/k3s") }}{{ end }}
+                {{- if ne $nodes.Response.StatusCode 200 }}
+                <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster nodes: {{ $nodes.Response.Status }}</span></li>
+                {{- end }}
+                {{- /* every k3s version a node runs, so a half-done upgrade still shows */ -}}
+                {{- range unique "status.nodeInfo.kubeletVersion" ($nodes.JSON.Array "items") }}{{ template "check" (concat "k3s|" (.String "status.nodeInfo.kubeletVersion") "|k3s-io/k3s") }}{{ end }}
                 {{- template "workloads" "/apis/apps/v1/deployments" }}
                 {{- template "workloads" "/apis/apps/v1/statefulsets" }}
                 {{- template "workloads" "/apis/apps/v1/daemonsets" }}
                 {{- $docker := newRequest "http://docker-api:2375/containers/json" | getResponse }}
                 {{- if ne $docker.Response.StatusCode 200 }}
-                <li class="unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">Pi containers: {{ $docker.Response.Status }}</span></li>
+                <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">Pi containers: {{ $docker.Response.Status }}</span></li>
                 {{- end }}
                 {{- range $docker.JSON.Array "" }}
                 {{- $repo := .String "Labels.lab\\.alamst\\.me/releases" }}

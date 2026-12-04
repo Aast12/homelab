@@ -27,11 +27,6 @@ spec:
     ingress:
       enabled: true
       className: traefik
-      # The dashboard lists the ingress's first host, the UI.
-      annotations:
-        lab.alamst.me/dashboard: admin
-        lab.alamst.me/title: LiteLLM
-        lab.alamst.me/icon: "sh:litellm"
       componentHosts:
         ui: litellm.lab.alamst.me
         backend: litellm-admin.lab.alamst.me

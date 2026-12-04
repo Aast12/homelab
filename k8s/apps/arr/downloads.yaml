@@ -185,11 +185,12 @@ spec:
       port: 6789
       targetPort: nzbget
 ---
-# One Ingress per app, so each has its own dashboard entry.
+# One Ingress per app, so each has its own dashboard entry. qBittorrent's keeps
+# the name the shared one had, so applying replaces it instead of leaving a copy.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: qbittorrent
+  name: downloads
   namespace: media
   annotations:
     lab.alamst.me/dashboard: media

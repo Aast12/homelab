@@ -116,6 +116,10 @@ kind: Ingress
 metadata:
   name: nubank-import
   namespace: finance
+  annotations:
+    lab.alamst.me/dashboard: home
+    lab.alamst.me/title: Nubank import
+    lab.alamst.me/icon: "si:nubank"
 spec:
   ingressClassName: traefik
   tls:
