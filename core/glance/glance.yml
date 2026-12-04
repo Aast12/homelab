@@ -3,6 +3,80 @@ theme:
   primary-color: 24 97 58
   negative-color: 209 88 54
 
+# Every list below finds its entries by itself:
+#   - apps:      cluster Ingresses and Pi containers with lab.alamst.me/dashboard
+#   - versions:  cluster workloads and Pi containers with lab.alamst.me/releases
+#   - nodes:     every k3s node, from metrics-server
+#   - AI cost:   every provider and model LiteLLM recorded
+# The README's "Add an app" lists the annotations and labels. Cluster data comes
+# from the read-only account in k8s/infra/dashboard-reader (K8S_API, K8S_TOKEN),
+# Pi data from the docker-api container.
+
+# The app lists: one template, a group per widget.
+x-apps: &apps
+  type: custom-api
+  cache: 1m
+  template: |
+    {{- /* "title|icon|url": one app, with its status. Icons take Glance's
+           monitor prefixes (si:, sh:, di:, mdi:) or a full URL. */ -}}
+    {{- define "app" }}
+    {{- $title := findSubmatch "^([^|]*)" . }}
+    {{- $icon := findSubmatch "^[^|]*\\|([^|]*)" . }}
+    {{- $url := findSubmatch "^[^|]*\\|[^|]*\\|(.*)$" . }}
+    {{- $prefix := findSubmatch "^(\\w+):" $icon }}
+    {{- $file := findSubmatch "^\\w+:(.+)$" $icon }}
+    {{- $src := $icon }}
+    {{- if eq $prefix "si" }}{{ $src = concat "https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/" $file ".svg" }}
+    {{- else if eq $prefix "sh" }}{{ $src = concat "https://cdn.jsdelivr.net/gh/selfhst/icons@main/svg/" $file ".svg" }}
+    {{- else if eq $prefix "di" }}{{ $src = concat "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/" $file ".svg" }}
+    {{- else if eq $prefix "mdi" }}{{ $src = concat "https://cdn.jsdelivr.net/npm/@mdi/svg@latest/svg/" $file ".svg" }}
+    {{- end }}
+    {{- /* Glance reports an HTML 2xx page as "invalid response JSON" and any
+           other answer as "<code> <text>"; a login wall (401) counts as up. */ -}}
+    {{- $res := newRequest $url | withAllowInsecure true | getResponse }}
+    {{- $status := $res.Response.Status }}
+    {{- $code := findSubmatch "^(\\d{3}) " $status }}
+    {{- $up := or (eq $status "invalid response JSON") (findMatch "^[23]" $code) (eq $code "401") }}
+    <li class="monitor-site flex items-center gap-15">
+      {{- if $src }}
+      <img class="monitor-site-icon{{ if or (eq $prefix "si") (eq $prefix "mdi") }} flat-icon{{ end }}" src="{{ $src }}" alt="" loading="lazy">
+      {{- end }}
+      <div class="grow min-width-0">
+        <a class="size-h3 color-highlight text-truncate block" href="{{ $url }}" target="_blank" rel="noreferrer">{{ $title }}</a>
+        <ul class="list-horizontal-text">
+          {{- if $up }}<li title="{{ $status }}">OK</li>{{ else }}<li class="color-negative" title="{{ $status }}">ERROR</li>{{ end }}
+        </ul>
+      </div>
+      <div class="monitor-site-status-icon">
+        {{- if $up }}
+        <svg fill="var(--color-positive)" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm3.857-9.809a.75.75 0 0 0-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 1 0-1.06 1.061l2.5 2.5a.75.75 0 0 0 1.137-.089l4-5.5Z" clip-rule="evenodd" /></svg>
+        {{- else }}
+        <svg fill="var(--color-negative)" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 5a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 5Zm0 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd" /></svg>
+        {{- end }}
+      </div>
+    </li>
+    {{- end }}
+
+    {{- $group := .Options.StringOr "group" "" }}
+    {{- $docker := newRequest "http://docker-api:2375/containers/json" | withParameter "all" "true" | getResponse }}
+    {{- $ingresses := newRequest "${K8S_API}/apis/networking.k8s.io/v1/ingresses"
+          | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
+          | getResponse }}
+    <ul class="dynamic-columns list-gap-20 list-with-separator">
+      {{- range $docker.JSON.Array "" }}
+      {{- if eq (.String "Labels.lab\\.alamst\\.me/dashboard") $group }}
+      {{- template "app" (concat (.String "Labels.lab\\.alamst\\.me/title") "|" (.String "Labels.lab\\.alamst\\.me/icon") "|" (.String "Labels.lab\\.alamst\\.me/url")) }}
+      {{- end }}
+      {{- end }}
+      {{- range $ingresses.JSON.Array "items" }}
+      {{- if eq (.String "metadata.annotations.lab\\.alamst\\.me/dashboard") $group }}
+      {{- template "app" (concat (.String "metadata.annotations.lab\\.alamst\\.me/title") "|" (.String "metadata.annotations.lab\\.alamst\\.me/icon") "|https://" (.String "spec.rules.0.host") "/") }}
+      {{- end }}
+      {{- end }}
+    </ul>
+    {{- if ne $docker.Response.StatusCode 200 }}<p class="color-negative size-h6 margin-top-10">Pi apps unavailable: {{ $docker.Response.Status }}</p>{{ end }}
+    {{- if ne $ingresses.Response.StatusCode 200 }}<p class="color-negative size-h6 margin-top-10">Cluster apps unavailable: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $ingresses.Response.Status }}{{ end }}</p>{{ end }}
+
 pages:
   - name: Home
     columns:
@@ -12,8 +86,8 @@ pages:
             first-day-of-week: monday
           - type: weather
             location: ${WEATHER_LOCATION}
-            units: metric 
-            hour-format: 24h 
+            units: metric
+            hour-format: 24h
 
           - type: to-do
 
@@ -24,26 +98,10 @@ pages:
 
           - type: split-column
             widgets:
-              - type: monitor
-                cache: 1m
+              - <<: *apps
                 title: Apps
-                sites:
-                  - title: Home Assistant 
-                    url: https://ha.${DOMAIN}/
-                    allow-insecure: true
-                    icon: si:homeassistant
-                  - title: Audiobookshelf
-                    url: https://books.${DOMAIN}/
-                    allow-insecure: true
-                    icon: si:audiobookshelf
-                  - title: Jellyfin
-                    url: https://jellyfin.${DOMAIN}/
-                    allow-insecure: true
-                    icon: si:jellyfin
-                  - title: Jellyseerr
-                    url: https://jellyseerr.${DOMAIN}/
-                    allow-insecure: true
-                    icon: sh:jellyseerr
+                options:
+                  group: home
               - type: bookmarks
                 groups:
                   - title: General
@@ -57,41 +115,65 @@ pages:
                       - title: Amazon
                         url: https://www.amazon.com.mx/
 
-
-      - size: small 
+      - size: small
         widgets:
-          - type: html
-            source: |
+          # What reached each provider in the last 30 days, by the model that
+          # actually ran: LiteLLM's per-model breakdown records the deployment's
+          # model, never a router name such as auto-router. A model's spend per
+          # provider comes from asking LiteLLM for that model alone, so a model
+          # served by two providers is split between them.
+          - type: custom-api
+            title: AI cost · 30 days
+            cache: 30m
+            template: |
+              {{- /* 30 days: today and the 29 before it; change with the title */ -}}
+              {{- $now := now }}
+              {{- $start := $now.AddDate 0 0 -29 | formatTime "DateOnly" }}
+              {{- $end := $now | formatTime "DateOnly" }}
+              {{- $usage := "https://litellm-admin.${DOMAIN}/user/daily/activity/aggregated" }}
+              {{- $auth := "Bearer ${LITELLM_GLANCE_KEY}" }}
+              {{- $r := newRequest $usage | withHeader "Authorization" $auth | withParameter "start_date" $start | withParameter "end_date" $end | getResponse }}
+              {{- if ne $r.Response.StatusCode 200 }}
+              <p class="color-negative">LiteLLM unavailable: {{ if eq "${LITELLM_GLANCE_KEY}" "" }}set LITELLM_GLANCE_KEY in core/.env{{ else }}{{ $r.Response.Status }}{{ end }}</p>
+              {{- else }}
+              {{- /* Names become gjson path segments: escape gjson's special characters. */ -}}
+              {{- $models := $r.JSON.Array "results.#.breakdown.models|@join|@keys" }}
               <style>
-                .posthog-widget {
-                  padding: 8px 12px;
-                }
-                .posthog-header {
-                  font-size: 14px;
-                  font-weight: 600;
-                  color: var(--color-text-primary, #e6e6e6);
-                  margin-bottom: 8px;
-                  opacity: 0.9;
-                }
-                .posthog-container {
-                  width: 100%;
-                  height: 360px;
-                  border: none;
-                  overflow: hidden;
-                }
-                .posthog-container iframe {
-                  width: 100%;
-                  height: 100%;
-                  border: none;
-                  overflow: hidden;
-                }
+                .ai-cost-list { display: flex; flex-direction: column; gap: 1.2rem; }
+                .ai-cost-models { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem; padding-left: 1rem; border-left: 1px solid var(--color-separator); }
               </style>
-              <div class="posthog-widget">
-                <div class="posthog-header">AI cost</div>
-                <div class="posthog-container">
-                  <iframe src="https://us.posthog.com/embedded/wtT8Js_FOp31lDZmHed0OxwxDbUa_A" scrolling="no"></iframe>
-                </div>
+              <div class="flex items-baseline gap-10">
+                <div class="color-highlight size-title-dynamic">&#36;{{ printf "%.2f" ($r.JSON.Float "metadata.total_spend") }}</div>
+                <div class="size-h6">{{ formatNumber ($r.JSON.Int "metadata.total_api_requests") }} requests</div>
               </div>
+              <div class="ai-cost-list margin-top-15">
+                {{- range $r.JSON.Array "results.#.breakdown.providers|@join|@keys" }}
+                {{- $p := .String "" }}
+                {{- $pKey := replaceMatches "([.*?|#@!\\\\])" "\\$1" $p }}
+                {{- $pTotal := 0.0 }}
+                {{- range $r.JSON.Array (concat "results.#.breakdown.providers." $pKey ".metrics.spend") }}{{ $pTotal = add $pTotal (.Float "") }}{{ end }}
+                <div style="order: {{ toInt (mul $pTotal -100.0) }}">
+                  <div class="flex justify-between size-h3 color-highlight"><span>{{ $p }}</span><span>&#36;{{ printf "%.2f" $pTotal }}</span></div>
+                  <div class="ai-cost-models">
+                    {{- range $models }}
+                    {{- $m := .String "" }}
+                    {{- $one := newRequest $usage | withHeader "Authorization" $auth | withParameter "start_date" $start | withParameter "end_date" $end | withParameter "model" $m | getResponse }}
+                    {{- if ne $one.Response.StatusCode 200 }}
+                    <div class="flex justify-between size-h6 color-negative"><span class="text-truncate">{{ $m }}</span><span title="{{ $one.Response.Status }}">unknown</span></div>
+                    {{- else }}
+                    {{- $spend := $one.JSON.Array (concat "results.#.breakdown.providers." $pKey ".metrics.spend") }}
+                    {{- if $spend }}
+                    {{- $mTotal := 0.0 }}
+                    {{- range $spend }}{{ $mTotal = add $mTotal (.Float "") }}{{ end }}
+                    <div class="flex justify-between size-h6" style="order: {{ toInt (mul $mTotal -100.0) }}"><span class="text-truncate">{{ $m }}</span><span class="color-highlight">&#36;{{ printf "%.2f" $mTotal }}</span></div>
+                    {{- end }}
+                    {{- end }}
+                    {{- end }}
+                  </div>
+                </div>
+                {{- end }}
+              </div>
+              {{- end }}
 
           - type: markets
             markets:
@@ -117,59 +199,221 @@ pages:
               - type: local
                 name: Raspberry
 
+          # Every k3s node, CPU and memory against what the node can allocate,
+          # as `kubectl top nodes` shows them (metrics-server has no disk).
+          - type: custom-api
+            title: Cluster nodes
+            cache: 1m
+            template: |
+              {{- $nodes := newRequest "${K8S_API}/api/v1/nodes"
+                    | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
+                    | getResponse }}
+              {{- $metrics := newRequest "${K8S_API}/apis/metrics.k8s.io/v1beta1/nodes"
+                    | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
+                    | getResponse }}
+              {{- if ne $nodes.Response.StatusCode 200 }}
+              <p class="color-negative">Cluster unavailable: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $nodes.Response.Status }}{{ end }}</p>
+              {{- else }}
+              {{- /* Quantities such as "323456789n" or "5393Mi" become numbers
+                     through gjson literals ("!323456789"). */ -}}
+              {{- range $nodes.JSON.Array "items" }}
+              {{- $name := .String "metadata.name" }}
+              {{- $usage := concat "items.#(metadata.name==\"" $name "\").usage" }}
+              {{- $ready := eq (.String "status.conditions.#(type==\"Ready\").status") "True" }}
+
+              {{- $q := .String "status.allocatable.cpu" }}
+              {{- $cpuCap := $nodes.JSON.Float (concat "!" (findSubmatch "^([0-9.]+)" $q)) }}
+              {{- $unit := findSubmatch "^[0-9.]+(\\D*)$" $q }}
+              {{- if eq $unit "" }}{{ $cpuCap = mul $cpuCap 1000.0 }}{{ else if eq $unit "n" }}{{ $cpuCap = div $cpuCap 1000000.0 }}{{ end }}
+              {{- $q = $metrics.JSON.String (concat $usage ".cpu") }}
+              {{- $cpuUse := $nodes.JSON.Float (concat "!" (findSubmatch "^([0-9.]+)" $q)) }}
+              {{- $unit = findSubmatch "^[0-9.]+(\\D*)$" $q }}
+              {{- if eq $unit "" }}{{ $cpuUse = mul $cpuUse 1000.0 }}{{ else if eq $unit "n" }}{{ $cpuUse = div $cpuUse 1000000.0 }}{{ else if eq $unit "u" }}{{ $cpuUse = div $cpuUse 1000.0 }}{{ end }}
+
+              {{- $q = .String "status.allocatable.memory" }}
+              {{- $memCap := $nodes.JSON.Float (concat "!" (findSubmatch "^([0-9.]+)" $q)) }}
+              {{- $unit = findSubmatch "^[0-9.]+(\\D*)$" $q }}
+              {{- if eq $unit "Mi" }}{{ $memCap = mul $memCap 1024.0 }}{{ else if eq $unit "Gi" }}{{ $memCap = mul $memCap 1048576.0 }}{{ else if eq $unit "" }}{{ $memCap = div $memCap 1024.0 }}{{ end }}
+              {{- $q = $metrics.JSON.String (concat $usage ".memory") }}
+              {{- $memUse := $nodes.JSON.Float (concat "!" (findSubmatch "^([0-9.]+)" $q)) }}
+              {{- $unit = findSubmatch "^[0-9.]+(\\D*)$" $q }}
+              {{- if eq $unit "Mi" }}{{ $memUse = mul $memUse 1024.0 }}{{ else if eq $unit "Gi" }}{{ $memUse = mul $memUse 1048576.0 }}{{ else if eq $unit "" }}{{ $memUse = div $memUse 1024.0 }}{{ end }}
+
+              {{- $hasUsage := and (gt $cpuCap 0.0) (gt $memCap 0.0) ($metrics.JSON.Exists $usage) }}
+              {{- $cpu := 0 }}{{ $mem := 0 }}
+              {{- if $hasUsage }}{{ $cpu = toInt (mul (div $cpuUse $cpuCap) 100.0) }}{{ $mem = toInt (mul (div $memUse $memCap) 100.0) }}{{ end }}
+              <div class="server">
+                <div class="server-info">
+                  <div class="server-details">
+                    <div class="server-name color-highlight size-h3">{{ $name }}</div>
+                    <div>{{ if $ready }}ready{{ else }}<span class="color-negative">not ready</span>{{ end }} · {{ .String "status.nodeInfo.kubeletVersion" }}</div>
+                  </div>
+                  <div class="shrink-0">
+                    <svg class="server-icon" stroke="var(--color-{{ if $ready }}positive{{ else }}negative{{ end }})" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M21.75 17.25v-.228a4.5 4.5 0 0 0-.12-1.03l-2.268-9.64a3.375 3.375 0 0 0-3.285-2.602H7.923a3.375 3.375 0 0 0-3.285 2.602l-2.268 9.64a4.5 4.5 0 0 0-.12 1.03v.228m19.5 0a3 3 0 0 1-3 3H5.25a3 3 0 0 1-3-3m19.5 0a3 3 0 0 0-3-3H5.25a3 3 0 0 0-3 3m16.5 0h.008v.008h-.008v-.008Zm-3 0h.008v.008h-.008v-.008Z" /></svg>
+                  </div>
+                </div>
+                <div class="server-stats">
+                  <div class="flex-1{{ if not $hasUsage }} server-stat-unavailable{{ end }}">
+                    <div class="flex items-end size-h5">
+                      <div>CPU</div>
+                      <div class="color-highlight margin-left-auto text-very-compact">{{ if $hasUsage }}{{ $cpu }} <span class="color-base">%</span>{{ else }}n/a{{ end }}</div>
+                    </div>
+                    <div class="progress-bar"><div class="progress-value{{ if ge $cpu 85 }} progress-value-notice{{ end }}" style="--percent: {{ $cpu }}"></div></div>
+                  </div>
+                  <div class="flex-1{{ if not $hasUsage }} server-stat-unavailable{{ end }}">
+                    <div class="flex justify-between items-end size-h5">
+                      <div>RAM</div>
+                      <div class="color-highlight text-very-compact">{{ if $hasUsage }}{{ $mem }} <span class="color-base">%</span>{{ else }}n/a{{ end }}</div>
+                    </div>
+                    <div class="progress-bar"><div class="progress-value{{ if ge $mem 85 }} progress-value-notice{{ end }}" style="--percent: {{ $mem }}"></div></div>
+                  </div>
+                </div>
+              </div>
+              {{- end }}
+              {{- end }}
+
       - size: full
         widgets:
           - type: search
             autofocus: true
 
-          - type: monitor
-            cache: 1m
+          - <<: *apps
             title: Admin
-            sites:
-              - title: traefik 
-                url: https://traefik.${DOMAIN}/
-                allow-insecure: true
-                alt-status-codes:
-                  - 401
-                icon: si:traefikproxy
+            options:
+              group: admin
 
-          - type: monitor
-            cache: 1m
+          - <<: *apps
             title: Media
-            sites:
-              - title: Sonarr
-                url: https://sonarr.${DOMAIN}/
-                allow-insecure: true
-                icon: si:sonarr
-              - title: Radarr
-                url: https://radarr.${DOMAIN}/
-                allow-insecure: true
-                icon: si:radarr
-              - title: Lidarr
-                url: https://lidarr.${DOMAIN}/
-                allow-insecure: true
-                icon: sh:lidarr
-              - title: Bazarr
-                url: https://bazarr.${DOMAIN}/
-                allow-insecure: true
-                icon: sh:bazarr
-              - title: Prowlarr
-                url: https://prowlarr.${DOMAIN}/
-                allow-insecure: true
-                icon: sh:prowlarr
-              - title: QBittorrent
-                url: https://qb.${DOMAIN}/
-                allow-insecure: true
-                icon: si:qbittorrent
+            options:
+              group: media
 
-      - size: small 
+      - size: small
         widgets:
+          # Everything deployed that runs an older version than its project's
+          # latest GitHub release, worst first: red a major version behind,
+          # orange a minor one, yellow a patch. The colours are the --level
+          # values below. An app counts as current when the release's tag or
+          # title names its version (Sure titles "v2026.11.30 / v0.7.7").
+          # One refresh makes one GitHub request per tracked app: without
+          # GITHUB_TOKEN, GitHub allows 60 an hour, which restarts can use up.
+          - type: custom-api
+            title: Outdated
+            cache: 6h
+            template: |
+              {{- /* "name|image or version|owner/repo": one row when behind. */ -}}
+              {{- define "check" }}
+              {{- $name := findSubmatch "^([^|]*)" . }}
+              {{- $ref := findSubmatch "^[^|]*\\|([^|]*)" . }}
+              {{- $repo := findSubmatch "^[^|]*\\|[^|]*\\|(.*)$" . }}
+              {{- /* an image's tag (digest dropped), or the version as given */ -}}
+              {{- $image := replaceMatches "@.*$" "" $ref }}
+              {{- $running := $ref }}
+              {{- /* an image pinned by digest alone has no version */ -}}
+              {{- if ne $image $ref }}{{ $running = "" }}{{ end }}
+              {{- if findMatch ":[^/]*$" $image }}{{ $running = findSubmatch ":([^:/]+)$" $image }}{{ end }}
+              {{- $core := findSubmatch "^\\D*?(\\d+(?:\\.\\d+){0,2})" $running }}
+              {{- $req := newRequest (concat "https://api.github.com/repos/" $repo "/releases/latest") | withHeader "Accept" "application/vnd.github+json" }}
+              {{- if ne "${GITHUB_TOKEN}" "" }}{{ $req = $req | withHeader "Authorization" "Bearer ${GITHUB_TOKEN}" }}{{ end }}
+              {{- $rel := $req | getResponse }}
+              {{- $tag := $rel.JSON.String "tag_name" }}
+              {{- if or (ne $rel.Response.StatusCode 200) (eq $core "") (eq $tag "") }}
+              <li class="outdated-row unknown flex items-center gap-10">
+                <span class="outdated-dot"></span>
+                <div class="grow min-width-0">
+                  <div class="color-highlight size-h4 text-truncate">{{ $name }}</div>
+                  <div class="size-h6">{{ if eq $core "" }}no version in "{{ $ref }}"{{ else if and (eq $rel.Response.StatusCode 403 429) (eq "${GITHUB_TOKEN}" "") }}GitHub rate limit; set GITHUB_TOKEN{{ else if ne $rel.Response.StatusCode 200 }}{{ $repo }} releases: {{ $rel.Response.Status }}{{ else }}{{ $repo }} has no release tag{{ end }}</div>
+                </div>
+              </li>
+              {{- else }}
+              {{- $named := findMatch (concat "(?:^|[^0-9.])v?" (replaceAll "." "\\." $core) "(?:[^0-9]|$)") (concat $tag " " ($rel.JSON.String "name")) }}
+              {{- $level := "" }}
+              {{- if not $named }}
+              {{- $rMajor := findSubmatch "^\\D*(\\d+)" $running }}{{ $lMajor := findSubmatch "^\\D*(\\d+)" $tag }}
+              {{- $rMinor := findSubmatch "^\\D*\\d+\\.(\\d+)" $running }}{{ $lMinor := findSubmatch "^\\D*\\d+\\.(\\d+)" $tag }}
+              {{- $rPatch := findSubmatch "^\\D*\\d+\\.\\d+\\.(\\d+)" $running }}{{ $lPatch := findSubmatch "^\\D*\\d+\\.\\d+\\.(\\d+)" $tag }}
+              {{- if ne $rMajor $lMajor }}{{ $level = "major" }}
+              {{- else if and $lMinor (ne $rMinor $lMinor) }}{{ $level = "minor" }}
+              {{- else if and $lPatch (ne $rPatch $lPatch) }}{{ $level = "patch" }}
+              {{- end }}
+              {{- end }}
+              {{- if $level }}
+              <li class="outdated-row {{ $level }} flex items-center gap-10">
+                <span class="outdated-dot"></span>
+                <div class="grow min-width-0">
+                  <a class="color-highlight size-h4 block text-truncate" href="{{ $rel.JSON.String "html_url" }}" target="_blank" rel="noreferrer">{{ $name }}</a>
+                  <div class="size-h6">{{ $running }} → {{ $tag }}</div>
+                </div>
+              </li>
+              {{- end }}
+              {{- end }}
+              {{- end }}
 
-          - type: releases
-            cache: 1d
-            repositories:
-              - glanceapp/glance
-              - jellyfin/jellyfin
-              - home-assistant/core
-              - syncthing/syncthing
+              {{- /* A cluster workload kind: tracked containers, and workloads
+                     with no lab.alamst.me/releases outside k3s's own kube-system. */ -}}
+              {{- define "workloads" }}
+              {{- $res := newRequest (concat "${K8S_API}" .)
+                    | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
+                    | getResponse }}
+              {{- if ne $res.Response.StatusCode 200 }}
+              <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster {{ . }}: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $res.Response.Status }}{{ end }}</span></li>
+              {{- end }}
+              {{- range $res.JSON.Array "items" }}
+              {{- $releases := .String "metadata.annotations.lab\\.alamst\\.me/releases" }}
+              {{- if eq $releases "" }}
+              {{- if ne (.String "metadata.namespace") "kube-system" }}
+              <li class="untracked size-h6">{{ .String "metadata.namespace" }}/{{ .String "metadata.name" }}</li>
+              {{- end }}
+              {{- else if ne $releases "none" }}
+              {{- range .Array "[spec.template.spec.containers,spec.template.spec.initContainers]|@flatten" }}
+              {{- $repo := findSubmatch (concat "(?:^|\\s)" (.String "name") "=(\\S+)") $releases }}
+              {{- if $repo }}{{ template "check" (concat (findSubmatch "([^/]+)$" $repo) "|" (.String "image") "|" $repo) }}{{ end }}
+              {{- end }}
+              {{- end }}
+              {{- end }}
+              {{- end }}
 
+              <style>
+                .outdated { display: flex; flex-direction: column; gap: 1rem; }
+                .outdated .major { order: 0; --level: hsl(0 80% 62%); }
+                .outdated .minor { order: 1; --level: hsl(28 92% 58%); }
+                .outdated .patch { order: 2; --level: hsl(50 95% 60%); }
+                .outdated .unknown { order: 3; --level: var(--color-text-subdue); }
+                .outdated .untracked { order: 5; }
+                .outdated .unknown span, .outdated .unknown .size-h6 { overflow-wrap: anywhere; min-width: 0; }
+                .outdated-dot { width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--level); flex-shrink: 0; }
+                .outdated-untracked-title { order: 4; display: none; }
+                .outdated:has(.untracked) .outdated-untracked-title { display: block; }
+                .outdated-current { order: -1; display: none; }
+                .outdated:not(:has(.outdated-row)) .outdated-current { display: flex; }
+              </style>
+              <ul class="outdated">
+                <li class="outdated-current items-center gap-10"><span class="outdated-dot" style="--level: var(--color-positive)"></span>Every tracked app is on its latest release</li>
+                <li class="outdated-untracked-title size-h5 margin-top-10">NOT TRACKED</li>
+                {{- $nodes := newRequest "${K8S_API}/api/v1/nodes"
+                      | withHeader "Authorization" "Bearer ${K8S_TOKEN}"
+                      | getResponse }}
+                {{- if ne $nodes.Response.StatusCode 200 }}
+                <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">cluster nodes: {{ if eq "${K8S_TOKEN}" "" }}set K8S_TOKEN in core/.env{{ else }}{{ $nodes.Response.Status }}{{ end }}</span></li>
+                {{- end }}
+                {{- /* every k3s version a node runs, so a half-done upgrade still shows */ -}}
+                {{- range unique "status.nodeInfo.kubeletVersion" ($nodes.JSON.Array "items") }}{{ template "check" (concat "k3s|" (.String "status.nodeInfo.kubeletVersion") "|k3s-io/k3s") }}{{ end }}
+                {{- template "workloads" "/apis/apps/v1/deployments" }}
+                {{- template "workloads" "/apis/apps/v1/statefulsets" }}
+                {{- template "workloads" "/apis/apps/v1/daemonsets" }}
+                {{- $docker := newRequest "http://docker-api:2375/containers/json" | getResponse }}
+                {{- if ne $docker.Response.StatusCode 200 }}
+                <li class="outdated-row unknown flex items-center gap-10"><span class="outdated-dot"></span><span class="size-h6">Pi containers: {{ $docker.Response.Status }}</span></li>
+                {{- end }}
+                {{- range $docker.JSON.Array "" }}
+                {{- $repo := .String "Labels.lab\\.alamst\\.me/releases" }}
+                {{- if eq $repo "" }}
+                <li class="untracked size-h6">Pi/{{ trimPrefix "/" (.String "Names.0") }}</li>
+                {{- else if ne $repo "none" }}
+                {{- $version := .String "Labels.lab\\.alamst\\.me/version" }}
+                {{- if eq $version "" }}{{ $version = .String "Image" }}{{ end }}
+                {{- $name := .String "Labels.lab\\.alamst\\.me/title" }}
+                {{- if eq $name "" }}{{ $name = findSubmatch "([^/]+)$" $repo }}{{ end }}
+                {{- template "check" (concat $name "|" $version "|" $repo) }}
+                {{- end }}
+                {{- end }}
+              </ul>

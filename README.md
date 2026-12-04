@@ -83,6 +83,7 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/infra/kube-vip` | The cluster's floating address | `kube-system` | no |
 | `k8s/infra/cert-manager` | Wildcard certificate for the domain | `cert-manager` | Cloudflare token |
 | `k8s/infra/media-library` | The library on the media nodes | `media` | no |
+| `k8s/infra/dashboard-reader` | The [dashboard](#the-dashboard)'s read-only account | `dashboard` | no |
 | `k8s/apps/jellyfin` | Jellyfin | `media` | no |
 | `k8s/apps/audiobookshelf` | Audiobookshelf | `media` | no |
 | `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, and the Job that wires them | `media` | one login, API keys, Proton VPN key |
@@ -91,6 +92,30 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
 | `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
+
+## The dashboard
+
+Glance at `https://<domain>` lists the apps, their status, the versions behind their latest
+release, the cluster nodes and the last 30 days of AI cost. It finds all of these by itself (see
+[Add an app](#add-an-app)). The Pi starts without the three settings below; until they are set,
+the widgets that need them say so. Once the cluster and LiteLLM run:
+
+1. **Cluster access.** After `k8s/lab.sh apply`, on the machine with the kubeconfig:
+
+   ```bash
+   kubectl -n dashboard get secret glance-token -o jsonpath='{.data.token}' | base64 -d   # K8S_TOKEN
+   kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > k3s-ca.crt
+   ```
+
+   Put the token in `core/.env` as `K8S_TOKEN` and copy `k3s-ca.crt` to `$DATA_DIR/glance/`
+   on the Pi, so Glance checks the cluster's certificate before it sends the token.
+2. **AI cost.** In the LiteLLM dashboard, add an internal user with the role **Admin Viewer**
+   and a virtual key owned by it, of type **Management** (it reads every team's spend and can call
+   no model). Put it in `core/.env` as `LITELLM_GLANCE_KEY`.
+3. **Release lookups (optional).** A GitHub token with no permissions, as `GITHUB_TOKEN`, lifts
+   GitHub's limit of 60 lookups an hour, which a few restarts of Glance can use up.
+4. On the Pi: `cd core && docker compose up -d --force-recreate glance` (Glance reads the CA only
+   when it starts).
 
 ## LiteLLM model gateway
 
@@ -280,7 +305,30 @@ To move to a newer Sure:
 - **On the Pi:** a service in `core/docker-compose.yml` on the `proxy` network, with the labels
   `traefik.enable=true`, ``traefik.http.routers.<name>.rule=Host(`<name>.${DOMAIN}`)`` and
   `traefik.http.routers.<name>.entrypoints=websecure`.
-
+- **On the dashboard:** Glance finds apps by themselves. These keys go in an Ingress's
+  annotations (cluster) or a service's labels (Pi):
+  - `lab.alamst.me/dashboard`: the list it appears in, `home`, `media` or `admin`. Without it,
+    the app is not listed.
+  - `lab.alamst.me/title`: the name shown.
+  - `lab.alamst.me/icon`: an SVG icon, `si:`, `sh:`, `di:` or `mdi:` followed by its name, as in
+    Glance's monitor widget (`si:jellyfin`, `sh:lidarr`, `di:sure`, `mdi:robot-outline`), or a
+    full URL.
+  - `lab.alamst.me/url`: Pi services only. The cluster takes the Ingress's first host.
+- **For the outdated-versions widget:** the annotation `lab.alamst.me/releases` on a
+  Deployment, StatefulSet or DaemonSet, or the label on a Pi service, names the GitHub repository
+  whose releases each container follows:
+  - In the cluster, the value is `<container>=<owner>/<repo>`, separated by spaces when there
+    are several containers. A container left out of the list is not checked.
+  - On the Pi, the value is `<owner>/<repo>`, and the image needs a version tag, not `latest`.
+  - The version compared is the image tag. A Pi service built here has no meaningful tag, so it
+    gives its version in the label `lab.alamst.me/version`, which wins over the tag.
+  - `none` leaves the workload out on purpose:
+    - a database whose project publishes no GitHub releases
+    - a stock language image running our own code
+    - a component that ships in the same release as a tracked one, such as LiteLLM's UI next to
+      its gateway
+  - A workload with neither the annotation nor `none` shows under "Not tracked", so a missed one
+    is visible. The exception is k3s's own components in `kube-system`: the k3s row covers them.
 ## Add a media node
 
 Run `k8s/lab.sh node agent --media <user@node>`. A pod only sees the disk of the node it runs on,

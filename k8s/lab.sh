@@ -129,7 +129,7 @@ cmd_apply() {
     for a in "$here"/apps/*/; do apps+=("$(basename "$a")"); done
   fi
 
-  local dirs=(namespaces infra/kube-vip infra/media-library infra/cert-manager)
+  local dirs=(namespaces infra/kube-vip infra/media-library infra/cert-manager infra/dashboard-reader)
   for a in "${apps[@]}"; do dirs+=("apps/$a"); done
 
   local todo=() skipped=() d why

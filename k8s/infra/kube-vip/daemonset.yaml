@@ -9,6 +9,8 @@ kind: DaemonSet
 metadata:
   name: kube-vip
   namespace: kube-system
+  annotations:
+    lab.alamst.me/releases: kube-vip=kube-vip/kube-vip
   labels:
     app.kubernetes.io/name: kube-vip
 spec:

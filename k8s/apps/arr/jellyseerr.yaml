@@ -16,6 +16,8 @@ kind: Deployment
 metadata:
   name: jellyseerr
   namespace: media
+  annotations:
+    lab.alamst.me/releases: jellyseerr=seerr-team/seerr
   labels:
     app.kubernetes.io/name: jellyseerr
 spec:
@@ -75,6 +77,10 @@ kind: Ingress
 metadata:
   name: jellyseerr
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: home
+    lab.alamst.me/title: Jellyseerr
+    lab.alamst.me/icon: "sh:jellyseerr"
 spec:
   ingressClassName: traefik
   tls:

@@ -8,9 +8,13 @@
 # Adding a service never touches DNS:
 #   - on the Pi:      a Host(`<name>.${DOMAIN}`) router label
 #   - in the cluster: an Ingress for <name>.${DOMAIN}
+#
+# Images are pinned so the dashboard's outdated-versions widget can compare them
+# with each project's latest release (the lab.alamst.me/releases labels); bump
+# the tag to upgrade.
 services:
   blocky:
-    image: spx01/blocky
+    image: spx01/blocky:v0.37.0
     container_name: blocky
     restart: unless-stopped
     hostname: blocky-hostname
@@ -30,8 +34,10 @@ services:
     configs:
       - source: blocky-home
         target: /app/config/20-home.yml
+    labels:
+      - "lab.alamst.me/releases=0xERR0R/blocky"
   traefik:
-    image: "traefik:latest"
+    image: "traefik:v3.8.0"
     container_name: traefik
     restart: unless-stopped
     security_opt:
@@ -87,22 +93,56 @@ services:
       - "traefik.http.routers.dashboard.service=api@internal"
       - "traefik.http.routers.dashboard.middlewares=dashboard-auth"
       - "traefik.http.middlewares.dashboard-auth.basicauth.users=admin:$$apr1$$N0gCuYjg$$F.GHIFE8sJaKJJL5aK.KA."
+      - "lab.alamst.me/dashboard=admin"
+      - "lab.alamst.me/title=Traefik"
+      - "lab.alamst.me/icon=si:traefikproxy"
+      - "lab.alamst.me/url=https://traefik.${DOMAIN}/"
+      - "lab.alamst.me/releases=traefik/traefik"
   glance:
     container_name: glance
-    image: glanceapp/glance
+    image: glanceapp/glance:v0.8.8
     restart: unless-stopped
     environment:
       # read by glance/glance.yml
       - DOMAIN=${DOMAIN}
       - WEATHER_LOCATION=${WEATHER_LOCATION}
+      # optional: until they are set, the widgets that need them say so
+      - LITELLM_GLANCE_KEY=${LITELLM_GLANCE_KEY:-}
+      - K8S_API=${K8S_API}
+      - K8S_TOKEN=${K8S_TOKEN:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
     volumes:
       - ./glance:/app/config
+      # the k3s CA, so Glance verifies the cluster API before sending its token
+      # (Go also trusts every file in /etc/ssl/certs)
+      - ${DATA_DIR}/glance/k3s-ca.crt:/etc/ssl/certs/k3s-ca.crt:ro
     networks:
       - proxy
+      - docker-api
+    depends_on:
+      - docker-api
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.glance.rule=Host(`${DOMAIN}`)"
       - "traefik.http.routers.glance.entrypoints=websecure"
+      - "lab.alamst.me/releases=glanceapp/glance"
+  # Docker API for Glance: it lists the Pi's containers (their images and
+  # labels) and refuses every other call (docker-api/haproxy.cfg). Reachable
+  # only on the docker-api network.
+  docker-api:
+    container_name: docker-api
+    image: lscr.io/linuxserver/socket-proxy:3.4.9
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./docker-api/haproxy.cfg:/templates/haproxy.cfg:ro
+    networks:
+      - docker-api
+    labels:
+      - "lab.alamst.me/releases=linuxserver/docker-socket-proxy"
   homeassistant:
     container_name: homeassistant
     # Home Assistant with python-kasa replaced by the fix for KLAP bulbs that drop
@@ -111,8 +151,11 @@ services:
     # plain image once a release includes the fix (homelab#8).
     image: homelab/home-assistant
     build:
+      args:
+        HA_VERSION: &ha-version "2026.12.0"
       dockerfile_inline: |
-        FROM ghcr.io/home-assistant/home-assistant:latest
+        ARG HA_VERSION
+        FROM ghcr.io/home-assistant/home-assistant:$${HA_VERSION}
         RUN pip install --no-cache-dir --no-deps --force-reinstall \
           "python-kasa @ https://github.com/ZeliardM/python-kasa/archive/e3594810c77ac45337188f8926d909c0cf74253f.zip"
     volumes:
@@ -128,6 +171,14 @@ services:
       - NET_RAW
     environment:
       TZ: ${TZ}
+    labels:
+      lab.alamst.me/dashboard: home
+      lab.alamst.me/title: Home Assistant
+      lab.alamst.me/icon: si:homeassistant
+      lab.alamst.me/url: https://ha.${DOMAIN}/
+      lab.alamst.me/releases: home-assistant/core
+      # the image is built here, so its tag says nothing; this is its base
+      lab.alamst.me/version: *ha-version
 
 configs:
   blocky-home:
@@ -140,3 +191,5 @@ configs:
 networks:
   proxy:
     name: proxy
+  docker-api:
+    internal: true

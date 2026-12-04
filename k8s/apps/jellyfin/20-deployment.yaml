@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: jellyfin
   namespace: media
+  annotations:
+    lab.alamst.me/releases: jellyfin=jellyfin/jellyfin
   labels:
     app.kubernetes.io/name: jellyfin
 spec:

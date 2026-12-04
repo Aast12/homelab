@@ -11,3 +11,7 @@ spec:
   valuesContent: |-
     crds:
       enabled: true
+    # The controller stands for the release all three components ship in.
+    deploymentAnnotations: {lab.alamst.me/releases: cert-manager-controller=cert-manager/cert-manager}
+    webhook: {deploymentAnnotations: {lab.alamst.me/releases: none}}
+    cainjector: {deploymentAnnotations: {lab.alamst.me/releases: none}}

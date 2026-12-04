@@ -16,6 +16,8 @@ kind: Deployment
 metadata:
   name: sonarr
   namespace: media
+  annotations:
+    lab.alamst.me/releases: sonarr=Sonarr/Sonarr
   labels:
     app.kubernetes.io/name: sonarr
 spec:
@@ -85,6 +87,10 @@ kind: Ingress
 metadata:
   name: sonarr
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: media
+    lab.alamst.me/title: Sonarr
+    lab.alamst.me/icon: "si:sonarr"
 spec:
   ingressClassName: traefik
   tls:

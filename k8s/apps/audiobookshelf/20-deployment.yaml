@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: audiobookshelf
   namespace: media
+  annotations:
+    lab.alamst.me/releases: audiobookshelf=advplyr/audiobookshelf
   labels:
     app.kubernetes.io/name: audiobookshelf
 spec:

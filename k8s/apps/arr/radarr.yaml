@@ -16,6 +16,8 @@ kind: Deployment
 metadata:
   name: radarr
   namespace: media
+  annotations:
+    lab.alamst.me/releases: radarr=Radarr/Radarr
   labels:
     app.kubernetes.io/name: radarr
 spec:
@@ -85,6 +87,10 @@ kind: Ingress
 metadata:
   name: radarr
   namespace: media
+  annotations:
+    lab.alamst.me/dashboard: media
+    lab.alamst.me/title: Radarr
+    lab.alamst.me/icon: "si:radarr"
 spec:
   ingressClassName: traefik
   tls:

@@ -137,7 +137,7 @@ ingress() {
   python3 - "$HOSTNAME" <<'PY'
 import json,sys
 host=sys.argv[1]
-print(json.dumps({"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"nod","namespace":"nod"},"spec":{"ingressClassName":"traefik","tls":[{"hosts":[host]}],"rules":[{"host":host,"http":{"paths":[{"path":"/","pathType":"Prefix","backend":{"service":{"name":"nod","port":{"name":"http"}}}}]}}]}}))
+print(json.dumps({"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"nod","namespace":"nod","annotations":{"lab.alamst.me/dashboard":"home","lab.alamst.me/title":"Nod","lab.alamst.me/icon":"mdi:robot-outline"}},"spec":{"ingressClassName":"traefik","tls":[{"hosts":[host]}],"rules":[{"host":host,"http":{"paths":[{"path":"/","pathType":"Prefix","backend":{"service":{"name":"nod","port":{"name":"http"}}}}]}}]}}))
 PY
 }
 assert_hostname() {
