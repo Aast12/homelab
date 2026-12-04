@@ -4,6 +4,7 @@ namespace: litellm
 resources:
   - 00-namespace.yaml
   - 20-postgres.yaml
+  - 25-redis.yaml
   - 30-helmchart.yaml
 configurations:
   - helm-secret-references.yaml
