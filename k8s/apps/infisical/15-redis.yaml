@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  clusterIP: None
+  selector: {app: infisical-redis}
+  ports: [{name: redis, port: 6379}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  annotations:
+    lab.alamst.me/releases: redis=redis/redis
+spec:
+  serviceName: redis
+  replicas: 1
+  selector:
+    matchLabels: {app: infisical-redis}
+  template:
+    metadata:
+      labels: {app: infisical-redis}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 999, fsGroup: 999}
+      containers:
+        - name: redis
+          image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          command: [sh, -ec]
+          args:
+            - |
+              exec redis-server - --appendonly yes <<EOF
+              requirepass $REDISCLI_AUTH
+              EOF
+          env:
+            - name: REDISCLI_AUTH
+              valueFrom: {secretKeyRef: {name: infisical-secrets, key: REDIS_PASSWORD}}
+          readinessProbe:
+            exec: {command: [sh, -ec, 'test "$(redis-cli ping)" = PONG']}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources: {requests: {storage: 1Gi}}
