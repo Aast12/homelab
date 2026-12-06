@@ -2,6 +2,11 @@
 # the traefik container's environment: {{ env "X" }} is Traefik's file templating.
 http:
   routers:
+    labdns:
+      rule: Host(`dns.{{ env "DOMAIN" }}`) && Path(`/dns-query`) && (Method(`GET`) || Method(`POST`))
+      entryPoints: [labdns]
+      tls: {}
+      service: labdns
     # Home Assistant runs with host networking, so it has no labels Traefik can read.
     homeassistant:
       rule: Host(`ha.{{ env "DOMAIN" }}`)
@@ -19,6 +24,10 @@ http:
       service: cluster
 
   services:
+    labdns:
+      loadBalancer:
+        servers:
+          - url: http://host.docker.internal:4000
     homeassistant:
       loadBalancer:
         servers:

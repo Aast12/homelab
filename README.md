@@ -37,6 +37,44 @@ domain and `*.` the domain at the Pi's NetBird address, so they resolve anywhere
 with the network you are on; at home Blocky answers with the Pi's home address. Re-run
 `setup.sh` if the Pi ever gets a new NetBird address.
 
+### Use lab names on an iPhone with Private Relay on
+
+Keep **Limit IP Address Tracking** enabled. An optional iOS profile sends only lab DNS queries,
+only on the named home Wi-Fi, to Blocky over HTTPS. The profile includes the Pi's LAN address so
+finding the resolver itself does not depend on public DNS. It installs no root certificate or VPN.
+
+1. **After merge**, on the Pi, from a clean checkout of the merged remote `main`, start the new
+   listener. Leave `core/.env`, public DNS, NetBird, and the Shortcut alone. Do not forward port
+   8443 on the internet router. Recreating Traefik briefly interrupts HTTPS.
+
+   ```bash
+   cd core
+   docker compose config --quiet && docker compose up -d --no-deps traefik
+   DOMAIN=$(grep '^DOMAIN=' .env | cut -d= -f2-)
+   PI_IP=$(grep '^PI_IP=' .env | cut -d= -f2-)
+   curl --fail --noproxy '*' --resolve "dns.$DOMAIN:8443:$PI_IP" -o /dev/null \
+     -w '%{http_code} %{content_type}\n' \
+     "https://dns.$DOMAIN:8443/dns-query?dns=AAABAAABAAAAAAAAAWEHZXhhbXBsZQNjb20AAAEAAQ"
+   ```
+
+   Expect `200 application/dns-message` without bypassing certificate verification.
+2. On the Mac, from the same revision, enter the lab domain, Pi LAN address and exact Wi-Fi name
+   at the prompts. Generate a local profile and AirDrop it to your own iPhone; don't publish it.
+
+   ```bash
+   printf 'Lab domain: '; read -r domain
+   printf 'Pi LAN address: '; read -r address
+   printf 'Home Wi-Fi name: '; read -r ssid
+   python3 core/apple-lab-dns.py "$domain" "$address" "$ssid" > ~/Downloads/home-lab-dns.mobileconfig
+   open -R ~/Downloads/home-lab-dns.mobileconfig
+   ```
+
+3. In **Settings → General → VPN & Device Management**, review and install your own **Home lab DNS**
+   profile. On home Wi-Fi with VPN off and IP tracking protection on, open
+   `https://nubank.<your lab domain>/healthz` in Safari. Expect `ok`. Visit a normal website too.
+   Only then test the Shortcut. To undo, remove **Home lab DNS** in the same Settings pane;
+   no server data, public DNS or statement needs to change.
+
 ## Set up the cluster
 
 A machine's role and whether it holds media are separate:
