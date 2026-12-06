@@ -212,6 +212,9 @@ Then, in the Nubank app, open a statement, tap Share and choose **Enviar a Sure*
 NetBird on when you're away from home. Without the Shortcut, upload the PDF at
 `https://nubank.lab.alamst.me`.
 
+Upgrading the importer for [PR #30](#roll-out-the-finance-token-upgrade-pr-30)? Apply it together
+with the bridge as described below. The iPhone Shortcut needs no change for this upgrade.
+
 The debit account in Sure holds the whole statement balance (account, cajitas and secured-credit
 cajita); moves between the account and the cajitas are left out. Credit card MSI purchases
 appear as one charge per instalment, and the card's balance includes what's still pending.
@@ -266,15 +269,55 @@ in this repo yet ([#16](https://github.com/Aast12/homelab/issues/16)).
 3. In Sure, go to Settings → Bank sync → SimpleFIN and paste the token. Sure lists the card; set
    it up as a **Credit Card**, or link it to an existing card account.
 
-When upgrading from reusable setup tokens, generate a fresh `BRIDGE_TOKEN` before applying:
-old setup tokens contained the old access password. Reconnect Sure using steps 2–3 and link
-the existing card. Do the same after each password rotation. If the pod is replaced before
-Sure claims a setup token, print a new one; an already connected Sure needs no change for a
-pod replacement alone.
-
 If Syncfy can't log in, Sure's sync summary shows why and the card keeps its last data. To see
 what Sure receives, without syncing:
 `kubectl -n finance exec deploy/syncfy-bridge -- python /app/syncfy_bridge.py check`.
+
+### Roll out the finance token upgrade (PR #30)
+
+Merging does not deploy. Run these steps once for an existing installation. Start in the **repo root on the laptop you normally deploy from** (the checkout with `k8s/kubeconfig`, `k8s/cluster.env` and both apps’ private `secrets.env` files). You also need a Sure admin login. Keep credentials out of chat, logs and PRs.
+
+1. **Get the merged code and check the target.**
+
+   ```bash
+   git switch main
+   git pull --ff-only origin main
+   export KUBECONFIG="$PWD/k8s/kubeconfig"
+   kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
+   ```
+
+   Confirm that the server is `https://<your K3S_SERVER>:6443` from `k8s/cluster.env`. Stop if it is not, or if a command fails.
+
+2. **Replace only the bridge password.** Old setup tokens contained the old password. On macOS, run:
+
+   ```bash
+   openssl rand -hex 24 | tr -d '\n' | pbcopy
+   nano k8s/apps/syncfy-bridge/secrets.env
+   ```
+
+   Replace **only the value after `BRIDGE_TOKEN=`** with the clipboard contents; leave it on one line. In nano, save with Ctrl-O, Return, then Ctrl-X. Clear the clipboard with `pbcopy </dev/null`. Without `pbcopy`, use a password manager to generate and paste 48 random hex characters. Leave `SYNCFY_API_KEY`, `SYNCFY_USER_ID`, the Nubank `UPLOAD_TOKEN`, and `SURE_API_KEY` unchanged.
+
+3. **Apply both apps and wait.** This also reapplies the usual shared infrastructure. Sure’s old bank connection will stop working until step 5.
+
+   ```bash
+   k8s/lab.sh apply --strict syncfy-bridge nubank-import
+   kubectl -n finance rollout status deployment/syncfy-bridge --timeout=5m
+   kubectl -n finance rollout status deployment/nubank-import --timeout=5m
+   ```
+
+   Both should say `successfully rolled out`. If either fails, stop before issuing a token. Run `kubectl -n finance get pods` and `kubectl -n finance describe pod <pod-name>` locally, fix the reported problem, then repeat step 3. Do not restore the old password.
+
+4. **Issue a one-use setup token.** In a private terminal run:
+
+   ```bash
+   kubectl -n finance exec deploy/syncfy-bridge -- python /app/syncfy_bridge.py setup-token
+   ```
+
+   Copy the entire output line for Sure. This is **not** the `BRIDGE_TOKEN` from step 2. Do not test the claim yourself: a successful claim consumes it.
+
+5. **Update the existing connection and verify.** Sign in to Sure as an admin. On **Accounts**, find the existing SimpleFIN connection for Amex and choose **Update**. If it shows only the circular sync arrow, click that once, wait for the old credential to be rejected, and refresh the page. Paste the step 4 token into **SimpleFIN Setup Token** and click **Update**. Do not delete the connection or create a new card.
+
+   Wait for the background sync to finish. Confirm the existing Amex card still has its history and the sync summary no longer reports an access/credential error. New transactions are not required for success. If Sure says the token was already used, or the bridge pod was replaced before you pasted it, repeat steps 4–5 with a fresh token; do not rotate the password again. If a fresh token is unexpectedly already claimed, stop and rotate from step 2.
 
 ## The Sure image
 
