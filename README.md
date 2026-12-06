@@ -91,6 +91,7 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/apps/nubank-import` | Imports Nubank statement PDFs into Sure | `finance` | Sure API key, upload token |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
 | `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
+| `k8s/apps/infisical` | [Infisical secrets manager](#infisical-secrets-manager) | `infisical` | app keys and passwords for Postgres and Redis |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
 
 ## The dashboard
@@ -116,6 +117,36 @@ the widgets that need them say so. Once the cluster and LiteLLM run:
    GitHub's limit of 60 lookups an hour, which a few restarts of Glance can use up.
 4. On the Pi: `cd core && docker compose up -d --force-recreate glance` (Glance reads the CA only
    when it starts).
+
+## Infisical secrets manager
+
+The app installs its own PostgreSQL and password-protected Redis StatefulSets. No external
+Redis service is needed. Unlike the managed services in the [upstream production guide](https://infisical.com/docs/self-hosting/deployment-options/kubernetes-helm#production),
+each uses one `local-path` volume. Two Infisical replicas do **not** make either store highly available.
+
+From the repo root, with the lab kubeconfig selected:
+
+```bash
+app=k8s/apps/infisical
+(umask 077; cp -n "$app/secrets.env.example" "$app/secrets.env")
+"${EDITOR:-vi}" "$app/secrets.env"
+```
+
+Fill the empty values using the example's comments. Keep a secure copy of `ENCRYPTION_KEY`
+outside the cluster. Restrict ingress access to the operator before applying: the first user
+to sign up becomes the instance administrator.
+
+```bash
+k8s/lab.sh apply --strict infisical
+kubectl -n infisical get pods -w  # wait for Postgres, Redis and both app pods to be Ready; Ctrl-C
+curl -fsS https://infisical.lab.alamst.me/api/status
+```
+
+Open `https://infisical.lab.alamst.me`, create the first account, and confirm you can sign in
+before allowing other users access. Before storing real secrets, back up PostgreSQL off-node
+and test restoring it with the original encryption key. If startup fails after a credential change,
+restore the original credentials and reapply; don't delete the PVC or regenerate the
+key. Changing `POSTGRES_PASSWORD` in the env file does not change an initialized database.
 
 ## LiteLLM model gateway
 

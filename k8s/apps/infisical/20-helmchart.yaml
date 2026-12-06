@@ -1,0 +1,33 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: infisical
+spec:
+  chart: infisical-standalone
+  repo: https://dl.cloudsmith.io/public/infisical/helm-charts/helm/charts/
+  version: 1.12.13
+  targetNamespace: infisical
+  set:
+    infisical.kubeSecretRef: infisical-secrets
+  valuesContent: |-
+    postgresql: {enabled: false}
+    redis: {enabled: false}
+    infisical:
+      fullnameOverride: infisical
+      replicaCount: 2
+      rolloutOnEveryRender: false
+      deploymentAnnotations:
+        lab.alamst.me/releases: infisical-standalone-infisical=Infisical/infisical
+      extraEnv:
+        - name: DB_CONNECTION_URI
+          value: postgresql://infisical:$(POSTGRES_PASSWORD)@postgres:5432/infisical
+        - name: REDIS_URL
+          value: redis://:$(REDIS_PASSWORD)@redis:6379
+    ingress:
+      enabled: true
+      nginx: {enabled: false}
+      ingressClassName: traefik
+      hostName: infisical.lab.alamst.me
+      annotations:
+        traefik.ingress.kubernetes.io/router.entrypoints: websecure
+        traefik.ingress.kubernetes.io/router.tls: "true"
