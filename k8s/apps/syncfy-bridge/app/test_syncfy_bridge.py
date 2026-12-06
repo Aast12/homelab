@@ -3,12 +3,16 @@
 import base64
 import http.server
 import json
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
 
 import syncfy_bridge as sb
 
@@ -60,7 +64,9 @@ class FakeSyncfy:
         class Handler(http.server.BaseHTTPRequestHandler):
             def reply(self, status, response):
                 body = json.dumps({"code": status, "response": response}).encode()
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(body)
@@ -103,6 +109,8 @@ class FakeSyncfy:
 class BridgeTest(unittest.TestCase):
     def setUp(self):
         sb.POLL_SECONDS, sb.SYNC_WAIT_SECONDS, sb.MIN_SYNC_HOURS = 0.01, 2, 24
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(sb, "CLAIMS_DIR", Path(directory)))
         self.fake = FakeSyncfy()
         self.bridge = sb.Bridge(sb.Syncfy("key", "user", self.fake.serve()))
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), sb.make_handler(self.bridge, TOKEN))
@@ -132,12 +140,23 @@ class BridgeTest(unittest.TestCase):
 
     # setup and access
 
-    def test_setup_token_claims_the_access_url(self):
-        claim_url = base64.b64decode(sb.setup_token(TOKEN)).decode()
-        self.assertEqual(claim_url, f"{self.url}/claim/{TOKEN}")
-        with urllib.request.urlopen(urllib.request.Request(claim_url, method="POST")) as r:
-            access = r.read().decode()
-        self.assertEqual(access, f"http://sure:{TOKEN}@127.0.0.1:{self.server.server_port}/simplefin")
+    def test_setup_token_claims_once_even_with_concurrent_requests(self):
+        claim_url = base64.b64decode(sb.setup_token()).decode()
+        self.assertNotIn(TOKEN, claim_url)
+        self.assertEqual(self.get("/simplefin/info", password=claim_url.rsplit("/", 1)[1])[0], 403)
+
+        def claim():
+            try:
+                with urllib.request.urlopen(urllib.request.Request(claim_url, method="POST"), timeout=5) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, None
+
+        with ThreadPoolExecutor(2) as pool:
+            first, second = sorted(f.result() for f in [pool.submit(claim), pool.submit(claim)])
+        self.assertEqual(first, (200, f"http://sure:{TOKEN}@127.0.0.1:{self.server.server_port}/simplefin"))
+        self.assertEqual(second, (403, None))
+        self.assertEqual(self.get("/simplefin/info", password=urllib.parse.urlsplit(first[1]).password)[0], 200)
 
     def test_wrong_setup_token_is_refused(self):
         req = urllib.request.Request(f"{self.url}/claim/guess", method="POST")

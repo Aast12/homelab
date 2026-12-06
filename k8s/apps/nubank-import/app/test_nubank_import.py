@@ -230,6 +230,28 @@ class FileStatement(unittest.TestCase):
 
 
 class Upload(unittest.TestCase):
+    def test_upload_details_reach_response_and_archive_but_not_logs(self):
+        import contextlib, io, json, os, tempfile, threading, urllib.request
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STATEMENTS_DIR=folder, UPLOAD_TOKEN="test"), \
+                patch.object(ni, "pdf_text", return_value=DEBIT), contextlib.redirect_stderr(io.StringIO()) as logs, \
+                ni.ThreadingHTTPServer(("127.0.0.1", 0), ni.Handler) as server:
+            thread = threading.Thread(target=server.handle_request)
+            thread.start()
+            req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/import?dry_run&private-query",
+                                         data=b"%PDF-test", headers={"X-Token": "test", "X-Filename": "private.pdf"})
+            with urllib.request.urlopen(req, timeout=5) as response:
+                result = response.read().decode()
+            thread.join()
+            record = next(Path(folder).glob("*.json"))
+            self.assertEqual(json.loads(record.read_text())["attempts"][0]["message"], result.strip())
+            self.assertIn("1,209.75", result)
+            self.assertIn(f"upload {record.stem}: HTTP 200", logs.getvalue())
+            for private in ("private.pdf", "00011112222", "1,209.75", "2026-09-30", "Movimientos", "private-query"):
+                self.assertNotIn(private, logs.getvalue())
+
     def test_raw_pdf_and_multipart(self):
         pdf = b"%PDF-1.7 test"
         self.assertEqual(ni.pdf_from_request("application/pdf", pdf)[0], pdf)

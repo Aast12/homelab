@@ -463,6 +463,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def log_request(self, code="-", size="-") -> None:
+        self.log_message("HTTP %s", code)  # omit the client-supplied request line
+
     def do_GET(self) -> None:
         if self.path == "/healthz":
             return self.send(200, "ok")
@@ -503,9 +506,7 @@ class Handler(BaseHTTPRequestHandler):
     def finish_upload(self, data: bytes, filename: str, st: "Statement | None",
                       status: int, message: str) -> None:
         sha = keep_upload(data, filename, st, status, message)
-        what = f"{st.kind} {st.account_ref} {st.period_start}..{st.period_end}" if st else "unparsed"
-        self.log_message("upload %s %r (%s): %d %s", sha, filename, what, status,
-                         " | ".join(message.strip().splitlines()))
+        self.log_message("upload %s: HTTP %d", sha, status)
         self.send(status, message)
 
 

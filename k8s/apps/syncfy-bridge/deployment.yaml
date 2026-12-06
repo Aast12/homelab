@@ -12,6 +12,7 @@ metadata:
     app.kubernetes.io/name: syncfy-bridge
 spec:
   replicas: 1
+  strategy: { type: Recreate }
   selector:
     matchLabels:
       app.kubernetes.io/name: syncfy-bridge
@@ -24,6 +25,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: syncfy-bridge
@@ -54,7 +56,10 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: app, mountPath: /app, readOnly: true }
+            - { name: claims, mountPath: /claims }
       volumes:
+        - name: claims
+          emptyDir: { medium: Memory }
         - name: app
           configMap: { name: syncfy-bridge-app }
 ---
