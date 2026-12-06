@@ -258,12 +258,19 @@ It needs a Syncfy user with the card connected and its password saved. Connectin
 in this repo yet ([#16](https://github.com/Aast12/homelab/issues/16)).
 
 1. Fill in `k8s/apps/syncfy-bridge/secrets.env` and run `k8s/lab.sh apply syncfy-bridge`.
-2. Print the setup token:
+2. Wait for the new pod, then print a one-use setup token:
    ```bash
+   kubectl -n finance rollout status deploy/syncfy-bridge
    kubectl -n finance exec deploy/syncfy-bridge -- python /app/syncfy_bridge.py setup-token
    ```
 3. In Sure, go to Settings → Bank sync → SimpleFIN and paste the token. Sure lists the card; set
    it up as a **Credit Card**, or link it to an existing card account.
+
+When upgrading from reusable setup tokens, generate a fresh `BRIDGE_TOKEN` before applying:
+old setup tokens contained the old access password. Reconnect Sure using steps 2–3 and link
+the existing card. Do the same after each password rotation. If the pod is replaced before
+Sure claims a setup token, print a new one; an already connected Sure needs no change for a
+pod replacement alone.
 
 If Syncfy can't log in, Sure's sync summary shows why and the card keeps its last data. To see
 what Sure receives, without syncing:

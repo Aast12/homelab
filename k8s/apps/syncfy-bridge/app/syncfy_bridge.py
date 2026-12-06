@@ -15,10 +15,12 @@ Syncfy API: https://github.com/Paybook/sync-py (its README documents the REST ca
 """
 
 import base64
+import hashlib
 import hmac
 import http.server
 import json
 import os
+import secrets
 import sys
 import threading
 import time
@@ -26,6 +28,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from decimal import Decimal
+from pathlib import Path
+
+CLAIMS_DIR = Path("/claims")
 
 SYNCFY_URL = os.environ.get("SYNCFY_URL", "https://sync.paybook.com/v1").rstrip("/")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "http://syncfy-bridge.finance.svc.cluster.local").rstrip("/")
@@ -247,8 +252,14 @@ def simplefin_accounts(accounts, transactions, start=None, end=None, pending=Fal
     return out
 
 
-def setup_token(bridge_token):
-    return base64.b64encode(f"{PUBLIC_URL}/claim/{bridge_token}".encode()).decode()
+def claim_marker(code):
+    return CLAIMS_DIR / hashlib.sha256(code.encode()).hexdigest()
+
+
+def setup_token():
+    code = secrets.token_urlsafe(32)
+    claim_marker(code).touch(mode=0o600, exist_ok=False)
+    return base64.b64encode(f"{PUBLIC_URL}/claim/{code}".encode()).decode()
 
 
 def access_url(bridge_token):
@@ -279,9 +290,11 @@ def make_handler(bridge, bridge_token):
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
             if path.startswith("/claim/"):
-                if hmac.compare_digest(path[len("/claim/"):], bridge_token):
-                    return self.send(200, access_url(bridge_token), "text/plain")
-                return self.send(403, "unknown setup token", "text/plain")
+                try:
+                    claim_marker(path[len("/claim/"):]).unlink()
+                except FileNotFoundError:
+                    return self.send(403, "unknown or already claimed setup token", "text/plain")
+                return self.send(200, access_url(bridge_token), "text/plain")
             self.send(404, "not found", "text/plain")
 
         def do_GET(self):
@@ -327,7 +340,7 @@ def log(message):
 def main(argv):
     command = argv[1] if len(argv) > 1 else "serve"
     if command == "setup-token":
-        print(setup_token(env("BRIDGE_TOKEN")))
+        print(setup_token())
         return
     bridge = Bridge(Syncfy(env("SYNCFY_API_KEY"), env("SYNCFY_USER_ID")))
     if command == "check":

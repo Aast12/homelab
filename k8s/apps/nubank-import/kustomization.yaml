@@ -13,5 +13,3 @@ secretGenerator:
   - name: nubank-import
     namespace: finance
     envs: [secrets.env]
-    options:
-      disableNameSuffixHash: true

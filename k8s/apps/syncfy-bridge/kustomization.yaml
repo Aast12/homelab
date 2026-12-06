@@ -12,5 +12,3 @@ secretGenerator:
   - name: syncfy-bridge
     namespace: finance
     envs: [secrets.env]
-    options:
-      disableNameSuffixHash: true
