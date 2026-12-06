@@ -252,6 +252,38 @@ class Upload(unittest.TestCase):
             for private in ("private.pdf", "00011112222", "1,209.75", "2026-09-30", "Movimientos", "private-query"):
                 self.assertNotIn(private, logs.getvalue())
 
+    def test_slow_job_survives_client_exit_and_worker_restart(self):
+        import os, tempfile, threading, urllib.request, urllib.error
+        from contextlib import closing
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STATEMENTS_DIR=folder, UPLOAD_TOKEN="test",
+                                                                 SURE_URL="unused", SURE_API_KEY="unused"), \
+                ni.ThreadingHTTPServer(("127.0.0.1", 0), ni.Handler) as server:
+            ni.init_jobs()
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(server.shutdown)
+            url = f"http://127.0.0.1:{server.server_port}"
+            headers = {"X-Token": "test"}
+            req = urllib.request.Request(url + '/import', data=b'%PDF-test', headers=headers)
+            with urllib.request.urlopen(req, timeout=5) as r:
+                self.assertEqual(r.status, 202)
+                status_url = url + r.headers['Location']
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(status_url)
+            self.assertEqual(err.exception.code, 401)
+            err.exception.close()
+            # Fresh connection and worker; no original request or in-memory job required.
+            ni.init_jobs()
+            with closing(ni.jobs()) as db, patch.object(ni, 'pdf_text', return_value=DEBIT), \
+                    patch.object(ni, 'Sure', return_value=FakeSure()):
+                self.assertTrue(ni.run_next(db))
+                self.assertFalse(ni.run_next(db))
+            with urllib.request.urlopen(urllib.request.Request(status_url, headers=headers)) as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn('Nuevos en Sure: 4', r.read().decode())
+
     def test_raw_pdf_and_multipart(self):
         pdf = b"%PDF-1.7 test"
         self.assertEqual(ni.pdf_from_request("application/pdf", pdf)[0], pdf)

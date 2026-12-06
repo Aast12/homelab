@@ -27,7 +27,11 @@ import io
 import json
 import os
 import re
+import sqlite3
 import sys
+import threading
+import time
+from contextlib import closing
 import urllib.error
 import urllib.request
 import uuid
@@ -411,6 +415,49 @@ def import_statement(st: Statement, pdf: bytes, sure: Sure, names: dict[str, str
     }
 
 
+# One worker (the deployment uses Recreate) drains the persistent queue in order.
+# A restart replays unfinished jobs using Sure's stable transaction IDs and balance upsert.
+def jobs():
+    return sqlite3.connect(os.path.join(os.environ.get("STATEMENTS_DIR", "/statements"), "jobs.sqlite"),
+                           isolation_level=None)
+
+
+def init_jobs():
+    with closing(jobs()) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, filename TEXT, pdf BLOB, "
+                   "status INTEGER DEFAULT 202, message TEXT DEFAULT 'Importación pendiente.')")
+
+
+def run_next(db):
+    row = db.execute("SELECT id, filename, pdf FROM jobs WHERE status=202 ORDER BY rowid LIMIT 1").fetchone()
+    if row is None:
+        return False
+    job, filename, pdf = row
+    st = None
+    try:
+        st = parse(pdf_text(pdf))
+        result = import_statement(st, pdf, Sure(os.environ["SURE_URL"], os.environ["SURE_API_KEY"]), {
+            "debit": os.environ.get("SURE_DEBIT_ACCOUNT", "Nu Débito"),
+            "credit": os.environ.get("SURE_CREDIT_ACCOUNT", "Nu Crédito")})
+        status, message = 200, render(st, result)
+    except StatementError as e:
+        status, message = 422, f"Not imported: {e}"
+    except Exception as e:
+        status, message = 502, f"Import did not finish: {e}"
+    sha = keep_upload(pdf, filename, st, status, message)
+    # Keep the queued bytes if the separate PDF archive could not be written.
+    db.execute("UPDATE jobs SET status=?, message=?, pdf=? WHERE id=?", (status, message, None if sha else pdf, job))
+    print(f"upload {sha}: HTTP {status}", file=sys.stderr, flush=True)
+    return True
+
+
+def worker():
+    with closing(jobs()) as db:
+        while True:
+            if not run_next(db):
+                time.sleep(0.25)
+
+
 # ------------------------------------------------------------------ HTTP
 
 PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
@@ -421,19 +468,31 @@ pre{white-space:pre-wrap;background:#f3f3f3;padding:12px;border-radius:8px}
 @media (prefers-color-scheme: dark){body{background:#111;color:#eee}pre{background:#222}}</style></head>
 <body><h1>Estado de cuenta Nu → Sure</h1>
 <form id="f"><input type="password" id="t" placeholder="Token" autocomplete="current-password">
-<input type="file" id="p" accept="application/pdf"><button>Importar</button></form><pre id="out"></pre>
+<input type="file" id="p" accept="application/pdf"><button id="submit">Importar</button></form><pre id="out"></pre>
 <script>
 const t = document.getElementById('t');
 try { t.value = localStorage.getItem('token') || ''; } catch (e) {}
+const job = location.hash.slice(1);
+if (/^[0-9a-f]{32}$/.test(job)) document.getElementById('submit').textContent = 'Consultar resultado';
+async function show(r) {
+  const url = r.headers.get('Location');
+  while (r.status === 202 && url) {
+    document.getElementById('out').textContent = 'Recibido. Importando…';
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    r = await fetch(url, {headers: {'X-Token': t.value}});
+  }
+  document.getElementById('out').textContent = await r.text();
+}
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const out = document.getElementById('out'), file = document.getElementById('p').files[0];
+  if (!file && /^[0-9a-f]{32}$/.test(job)) return show(await fetch('jobs/' + job, {headers: {'X-Token': t.value}}));
   if (!file) { out.textContent = 'Elige un PDF.'; return; }
   try { localStorage.setItem('token', t.value); } catch (e) {}
   out.textContent = 'Importando…';
   const r = await fetch('import', {method: 'POST', body: file,
     headers: {'X-Token': t.value, 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name)}});
-  out.textContent = await r.text();
+  await show(r);
 };
 </script></body></html>"""
 
@@ -455,11 +514,14 @@ def pdf_from_request(ctype: str, body: bytes) -> tuple[bytes, str]:
 class Handler(BaseHTTPRequestHandler):
     server_version = "nubank-import"
 
-    def send(self, status: int, body: str, ctype: str = "text/plain; charset=utf-8") -> None:
+    def send(self, status: int, body: str, ctype: str = "text/plain; charset=utf-8", location: str = "") -> None:
         data = body.encode()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        if location:
+            self.send_header("Location", location)
         self.end_headers()
         self.wfile.write(data)
 
@@ -471,18 +533,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, "ok")
         if self.path == "/":
             return self.send(200, PAGE, "text/html; charset=utf-8")
+        match = re.fullmatch(r"/jobs/([0-9a-f]{32})", self.path)
+        if match:
+            if not self.authorized():
+                return self.send(401, "wrong or missing token")
+            return self.job_result(match[1])
         self.send(404, "not found")
+
+    def authorized(self):
+        return hmac.compare_digest(self.headers.get("X-Token", ""), os.environ["UPLOAD_TOKEN"])
+
+    def job_result(self, job, wait=0):
+        until = time.monotonic() + wait
+        with closing(jobs()) as db:
+            while True:
+                row = db.execute("SELECT status, message FROM jobs WHERE id=?", (job,)).fetchone()
+                if row is None:
+                    return self.send(404, "not found")
+                if row[0] != 202:
+                    return self.send(*row)
+                if time.monotonic() >= until:
+                    break
+                time.sleep(0.1)
+        return self.send(202, f"Recibido. Consulta el resultado con tu token: https://nubank.lab.alamst.me/#{job}",
+                         location=f"/jobs/{job}")
 
     def do_POST(self) -> None:
         if not self.path.startswith("/import"):
             return self.send(404, "not found")
-        token = os.environ["UPLOAD_TOKEN"]
-        if not hmac.compare_digest(self.headers.get("X-Token", ""), token):
+        if not self.authorized():
             return self.send(401, "wrong or missing token")
         size = int(self.headers.get("Content-Length") or 0)
         if not 0 < size <= 25 * 1024 * 1024:
             return self.send(413, "send one PDF of at most 25 MB")
         body = self.rfile.read(size)
+        if len(body) != size:
+            return self.send(400, "incomplete upload")
         named = urllib.request.unquote(self.headers.get("X-Filename", ""))
         st = None
         try:
@@ -490,18 +576,22 @@ class Handler(BaseHTTPRequestHandler):
         except StatementError as e:   # kept as uploaded, to see what was sent
             return self.finish_upload(body, named, None, 422, f"Not imported: {e}")
         filename = named or filename
+        if "dry_run" not in self.path:
+            job = uuid.uuid4().hex
+            try:
+                with closing(jobs()) as db:
+                    db.execute("INSERT INTO jobs (id, filename, pdf) VALUES (?, ?, ?)", (job, filename, pdf))
+            except sqlite3.Error:
+                return self.send(503, "No se pudo guardar el PDF; vuelve a enviarlo.")
+            return self.job_result(job, wait=2)
         try:
             st = parse(pdf_text(pdf))
-            if "dry_run" in self.path:
-                return self.finish_upload(pdf, filename, st, 200, render(st, None))
-            result = import_statement(st, pdf, Sure(os.environ["SURE_URL"], os.environ["SURE_API_KEY"]), {
-                "debit": os.environ.get("SURE_DEBIT_ACCOUNT", "Nu Débito"),
-                "credit": os.environ.get("SURE_CREDIT_ACCOUNT", "Nu Crédito")})
-            self.finish_upload(pdf, filename, st, 200, render(st, result))
+            status, message = 200, render(st, None)
         except StatementError as e:
-            self.finish_upload(pdf, filename, st, 422, f"Not imported: {e}")
-        except Exception as e:  # noqa: BLE001 - reported to the person uploading
-            self.finish_upload(pdf, filename, st, 502, f"Not imported: {e}")
+            status, message = 422, f"Not imported: {e}"
+        except Exception as e:
+            status, message = 502, f"Not imported: {e}"
+        self.finish_upload(pdf, filename, st, status, message)
 
     def finish_upload(self, data: bytes, filename: str, st: "Statement | None",
                       status: int, message: str) -> None:
@@ -546,8 +636,9 @@ def keep_upload(data: bytes, filename: str, st: "Statement | None", status: int,
                     "balance": str(st.balance), "movements": len(st.transactions)},
                 "attempts": attempts,
             }, f, ensure_ascii=False, indent=2)
-    except OSError as e:          # storage trouble must not hide the import result
+    except (OSError, json.JSONDecodeError) as e:  # storage trouble must not hide the import result
         print(f"could not keep upload {sha}: {e}", file=sys.stderr)
+        return ""
     return sha
 
 
@@ -585,7 +676,10 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 2 and argv[1] == "serve":
         port = int(os.environ.get("PORT", "8080"))
-        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+        init_jobs()
+        with ThreadingHTTPServer(("0.0.0.0", port), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            worker()
         return 0
     print(__doc__, file=sys.stderr)
     return 2

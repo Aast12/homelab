@@ -212,6 +212,13 @@ Then, in the Nubank app, open a statement, tap Share and choose **Enviar a Sure*
 NetBird on when you're away from home. Without the Shortcut, upload the PDF at
 `https://nubank.lab.alamst.me`.
 
+The Shortcut needs no change for background imports. Quick imports return the result directly.
+For a slower one, **Recibido** means the PDF was saved, not that Sure has imported it yet.
+Open the receipt link, enter the same upload token and tap **Consultar resultado** to see the
+final result or error. The browser upload page waits for that result automatically. Closing the
+page does not cancel the import. If the importer restarts, it resumes pending work from the
+statements volume; do not delete the volume to retry a job.
+
 The debit account in Sure holds the whole statement balance (account, cajitas and secured-credit
 cajita); moves between the account and the cajitas are left out. Credit card MSI purchases
 appear as one charge per instalment, and the card's balance includes what's still pending.
