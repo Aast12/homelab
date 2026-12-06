@@ -14,7 +14,7 @@ spec:
     redis: {enabled: false}
     infisical:
       fullnameOverride: infisical
-      replicaCount: 2
+      replicaCount: 1
       rolloutOnEveryRender: false
       deploymentAnnotations:
         lab.alamst.me/releases: infisical-standalone-infisical=Infisical/infisical

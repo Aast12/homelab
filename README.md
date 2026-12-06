@@ -122,7 +122,7 @@ the widgets that need them say so. Once the cluster and LiteLLM run:
 
 The app installs its own PostgreSQL and password-protected Redis StatefulSets. No external
 Redis service is needed. Unlike the managed services in the [upstream production guide](https://infisical.com/docs/self-hosting/deployment-options/kubernetes-helm#production),
-each uses one `local-path` volume. Two Infisical replicas do **not** make either store highly available.
+each uses one `local-path` volume. Infisical runs one app pod; neither store has failover or scheduled backups.
 
 From the repo root, with the lab kubeconfig selected:
 
@@ -138,7 +138,7 @@ to sign up becomes the instance administrator.
 
 ```bash
 k8s/lab.sh apply --strict infisical
-kubectl -n infisical get pods -w  # wait for Postgres, Redis and both app pods to be Ready; Ctrl-C
+kubectl -n infisical get pods -w  # wait for Postgres, Redis and the app pod to be Ready; Ctrl-C
 curl -fsS https://infisical.lab.alamst.me/api/status
 ```
 
