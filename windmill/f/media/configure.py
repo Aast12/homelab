@@ -20,19 +20,18 @@ USER = E["ADMIN_USER"]
 PASSWORD = E["ADMIN_PASSWORD"]
 WAIT = int(E.get("WAIT_SECONDS", "900"))
 
-# Addresses as the apps reach each other (and as this job reaches them).
-URL = {
-    "sonarr": E.get("SONARR_URL", "http://sonarr.media.svc.cluster.local"),
-    "radarr": E.get("RADARR_URL", "http://radarr.media.svc.cluster.local"),
-    "lidarr": E.get("LIDARR_URL", "http://lidarr.media.svc.cluster.local"),
-    "prowlarr": E.get("PROWLARR_URL", "http://prowlarr.media.svc.cluster.local"),
-    "bazarr": E.get("BAZARR_URL", "http://bazarr.media.svc.cluster.local"),
-    "jellyfin": E.get("JELLYFIN_URL", "http://jellyfin.media.svc.cluster.local"),
-    "jellyseerr": E.get("JELLYSEERR_URL", "http://jellyseerr.media.svc.cluster.local"),
-    "flaresolverr": E.get("FLARESOLVERR_URL", "http://flaresolverr.media.svc.cluster.local:8191"),
-    "qbittorrent": E.get("QBITTORRENT_URL", "http://downloads.media.svc.cluster.local:8080"),
-    "nzbget": E.get("NZBGET_URL", "http://downloads.media.svc.cluster.local:6789"),
-}
+# The media apps share a namespace. Only the Windmill worker crosses it.
+SERVICES = {app: app for app in ("sonarr", "radarr", "lidarr", "prowlarr", "bazarr", "jellyfin", "jellyseerr")}
+SERVICES.update(flaresolverr="flaresolverr:8191", qbittorrent="downloads:8080", nzbget="downloads:6789")
+
+
+def service_url(app, *, from_worker=False):
+    host, separator, port = SERVICES[app].partition(":")
+    if from_worker:
+        host += ".media"
+    return E.get(f"{app.upper()}_URL", f"http://{host}{separator}{port}")
+
+
 KEY = {app: E[f"{app.upper()}_API_KEY"] for app in ("sonarr", "radarr", "lidarr", "prowlarr")}
 
 # One library volume, mounted at /data in every app, so downloads move into
@@ -121,7 +120,7 @@ def wait_for(app, url):
 
 # ----------------------------------------------------------------- Servarr
 def servarr(app):
-    return Client(f"{URL[app]}/api/{SERVARR_API[app]}", {"X-Api-Key": KEY[app]})
+    return Client(f"{service_url(app, from_worker=True)}/api/{SERVARR_API[app]}", {"X-Api-Key": KEY[app]})
 
 
 def fields_of(item):
@@ -184,7 +183,7 @@ def servarr_login(app):
     api = servarr(app)
     host = api.get("/config/host")
     ok = (host.get("authenticationMethod") == "forms" and host.get("username") == USER
-          and form_login_ok(URL[app], "/login", {"username": USER, "password": PASSWORD}))
+          and form_login_ok(service_url(app, from_worker=True), "/login", {"username": USER, "password": PASSWORD}))
     if not ok:
         host.update(authenticationMethod="forms", authenticationRequired="enabled",
                     username=USER, password=PASSWORD, passwordConfirmation=PASSWORD)
@@ -210,8 +209,8 @@ def root_folder(app):
 def download_clients(app):
     api = servarr(app)
     cat_field = {"sonarr": "tvCategory", "radarr": "movieCategory", "lidarr": "musicCategory"}[app]
-    qhost, qport = hostport(URL["qbittorrent"])
-    nhost, nport = hostport(URL["nzbget"])
+    qhost, qport = hostport(service_url("qbittorrent"))
+    nhost, nport = hostport(service_url("nzbget"))
     did = provider(api, "downloadclient", "QBittorrent", "qBittorrent",
                    {"host": qhost, "port": qport, "useSsl": False, "username": USER,
                     "password": PASSWORD, cat_field: CATEGORY[app]},
@@ -227,7 +226,7 @@ def download_clients(app):
 def jellyfin_connection(app, jellyfin_key):
     """Tell Jellyfin to rescan when an app imports something."""
     api = servarr(app)
-    host, port = hostport(URL["jellyfin"])
+    host, port = hostport(service_url("jellyfin"))
     events = {k: True for k in ("onDownload", "onUpgrade", "onRename", "onReleaseImport")}
     schema = next(s for s in api.get("/notification/schema") if s["implementation"] == "MediaBrowser")
     events = {k: v for k, v in events.items() if k in schema}
@@ -243,12 +242,12 @@ def prowlarr_wiring():
     tags = api.get("/tag")
     tag = next((t for t in tags if t["label"] == "flaresolverr"), None) or api.post("/tag", {"label": "flaresolverr"})
     did = provider(api, "indexerProxy", "FlareSolverr", "FlareSolverr",
-                   {"host": URL["flaresolverr"].rstrip("/") + "/", "requestTimeout": 60},
+                   {"host": service_url("flaresolverr").rstrip("/") + "/", "requestTimeout": 60},
                    {"tags": [tag["id"]]})
     note("prowlarr", "FlareSolverr proxy (tag indexers 'flaresolverr' to use it)", did)
     for app, impl in (("sonarr", "Sonarr"), ("radarr", "Radarr"), ("lidarr", "Lidarr")):
         did = provider(api, "applications", impl, impl,
-                       {"prowlarrUrl": URL["prowlarr"], "baseUrl": URL[app], "apiKey": KEY[app]},
+                       {"prowlarrUrl": service_url("prowlarr"), "baseUrl": service_url(app), "apiKey": KEY[app]},
                        {"syncLevel": "fullSync"}, secret_fields=("apiKey",))
         note("prowlarr", f"pushes indexers to {impl}", did)
 
@@ -257,7 +256,7 @@ def prowlarr_wiring():
 def qbittorrent():
     """The login itself is written into qBittorrent.conf by the downloads
     Pod's init container; this sets where downloads go."""
-    q = Client(URL["qbittorrent"])
+    q = Client(service_url("qbittorrent", from_worker=True))
     try:  # 5.x answers 204 with a session cookie; a wrong login is a 401
         q.call("POST", "/api/v2/auth/login", form={"username": USER, "password": PASSWORD}, raw=True)
     except urllib.error.HTTPError:
@@ -289,7 +288,7 @@ def nzbget():
     its folders and categories, and the Usenet server if one is given."""
     def rpc(method, *params, login=(USER, PASSWORD)):
         cred = base64.b64encode(f"{login[0]}:{login[1]}".encode()).decode()
-        req = urllib.request.Request(f"{URL['nzbget']}/jsonrpc", method="POST",
+        req = urllib.request.Request(f"{service_url('nzbget', from_worker=True)}/jsonrpc", method="POST",
                                      data=json.dumps({"method": method, "params": list(params)}).encode(),
                                      headers={"Authorization": f"Basic {cred}", "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=60) as r:
@@ -348,14 +347,14 @@ def nzbget():
 def bazarr():
     """Bazarr gets BAZARR_API_KEY as its API key, so this job can always
     reach it, even after the login changes."""
-    b = Client(URL["bazarr"], {"X-API-KEY": E["BAZARR_API_KEY"]})
+    b = Client(service_url("bazarr", from_worker=True), {"X-API-KEY": E["BAZARR_API_KEY"]})
     try:
         b.get("/api/system/status")
     except urllib.error.HTTPError:
         # Not set yet: the page embeds the key Bazarr generated, for its own
         # frontend, either straight away (no login set yet) or once signed
         # in. Use it once to set ours.
-        web = Client(URL["bazarr"])
+        web = Client(service_url("bazarr", from_worker=True))
         try:
             web.post("/api/system/account", form={"action": "login", "username": USER,
                                                    "password": PASSWORD}, raw=True)
@@ -378,7 +377,7 @@ def bazarr():
         "settings-general-movie_default_enabled": "true", "settings-general-movie_default_profile": "1",
     }
     for app in ("sonarr", "radarr"):
-        host, port = hostport(URL[app])
+        host, port = hostport(service_url(app))
         form.update({f"settings-{app}-ip": host, f"settings-{app}-port": str(port),
                      f"settings-{app}-apikey": KEY[app], f"settings-{app}-ssl": "false",
                      f"settings-{app}-base_url": "/"})
@@ -396,12 +395,12 @@ def bazarr():
     form["settings-general-enabled_providers"] = providers
 
     g = s["general"]
-    login_ok = form_login_ok(URL["bazarr"], "/api/system/account",
+    login_ok = form_login_ok(service_url("bazarr", from_worker=True), "/api/system/account",
                              {"action": "login", "username": USER, "password": PASSWORD})
     same = (s["auth"]["type"] == "form" and s["auth"]["username"] == USER and login_ok
             and b.headers["X-API-KEY"] == E["BAZARR_API_KEY"]
             and g["use_sonarr"] and g["use_radarr"] and sorted(g["enabled_providers"]) == sorted(providers)
-            and all(str(s[app]["apikey"]) == KEY[app] and str(s[app]["ip"]) == hostport(URL[app])[0]
+            and all(str(s[app]["apikey"]) == KEY[app] and str(s[app]["ip"]) == hostport(service_url(app))[0]
                     for app in ("sonarr", "radarr"))
             and str(g["serie_default_profile"]) == "1" and str(g["movie_default_profile"]) == "1")
     profiles = b.get("/api/system/languages/profiles")
@@ -423,7 +422,7 @@ JF_AUTH = 'MediaBrowser Client="homelab-setup", Device="media-setup", DeviceId="
 
 def jellyfin():
     """First-run admin, the three libraries, and an API key for the others."""
-    j = Client(URL["jellyfin"], {"Authorization": JF_AUTH})
+    j = Client(service_url("jellyfin", from_worker=True), {"Authorization": JF_AUTH})
     info = j.get("/System/Info/Public")
     first = not info.get("StartupWizardCompleted")
     if first:
@@ -442,7 +441,7 @@ def jellyfin():
         key = wmill.get_variable("f/media/jellyfin_api_key")
         if not key:
             sys.exit("[jellyfin] admin login failed and no stored API key to reset it with")
-        admin = Client(URL["jellyfin"], {"Authorization": JF_AUTH + f', Token="{key}"'})
+        admin = Client(service_url("jellyfin", from_worker=True), {"Authorization": JF_AUTH + f', Token="{key}"'})
         user = next((u for u in admin.get("/Users") if u["Name"] == USER), None)
         if user is None:
             sys.exit(f"[jellyfin] no user named {USER}: ADMIN_USER changed after the first run?")
@@ -473,10 +472,10 @@ def jellyfin():
 
 # ----------------------------------------------------------------- Jellyseerr
 def jellyseerr():
-    s = Client(f"{URL['jellyseerr']}/api/v1")
+    s = Client(f"{service_url('jellyseerr', from_worker=True)}/api/v1")
     public = s.get("/settings/public")
     first = not public["initialized"]
-    host, port = hostport(URL["jellyfin"])
+    host, port = hostport(service_url("jellyfin"))
     login = {"username": USER, "password": PASSWORD}
     new_server = public.get("mediaServerType") != 2  # 2 = Jellyfin, 4 = none yet
     if new_server:  # the first sign-in also tells Seerr where Jellyfin is
@@ -496,7 +495,7 @@ def jellyseerr():
 
     for app, extra in (("radarr", {"minimumAvailability": "released"}),
                        ("sonarr", {"enableSeasonFolders": True})):
-        host, port = hostport(URL[app])
+        host, port = hostport(service_url(app))
         conn = {"hostname": host, "port": port, "apiKey": KEY[app], "useSsl": False, "baseUrl": ""}
         test = s.post(f"/settings/{app}/test", conn)
         profile = test["profiles"][0]
@@ -524,8 +523,8 @@ def jellyseerr():
 
 # ----------------------------------------------------------------- main
 def main():
-    for app, url in URL.items():
-        wait_for(app, url)
+    for app in SERVICES:
+        wait_for(app, service_url(app, from_worker=True))
     jf_key = jellyfin()
     qbittorrent()  # the download clients first: the apps test them when adding
     nzbget()
