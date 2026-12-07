@@ -49,7 +49,7 @@ domain with a route to Blocky.
    grep '^PUBLISH_NETBIRD_DNS=' core/.env | tail -1
    domain=$(sed -n 's/^DOMAIN=//p' core/.env | tail -1)
    pi=$(sed -n 's/^PI_IP=//p' core/.env | tail -1)
-   dig @"$pi" "nubank.$domain" A +short
+   dig @"$pi" "sure.$domain" A +short
    ```
 
    Expect `PUBLISH_NETBIRD_DNS=false` and the Pi's LAN address. The setting takes effect
@@ -59,12 +59,12 @@ domain with a route to Blocky.
    NetBird address and the wildcard CNAME pointing to the lab apex. Delete the wildcard
    first, then the apex A. Leave all certificate-validation TXT records in place.
 3. Use an authoritative nameserver from the zone's DNS page. Check the public replies
-   for the dashboard, the importer and a new subdomain, then compare with Blocky:
+   for the dashboard, Sure and a new subdomain, then compare with Blocky:
 
    ```bash
    read -rp 'Authoritative nameserver: ' ns
    probe="wifi-check-$(date +%s).$domain"
-   for name in "$domain" "nubank.$domain" "$probe"; do
+   for name in "$domain" "sure.$domain" "$probe"; do
      for type in A AAAA TYPE65; do
        dig @"$ns" "$name" "$type" +norecurse +noall +comments +answer
      done
@@ -76,7 +76,7 @@ domain with a route to Blocky.
    `NXDOMAIN`; the apex may return an empty answer if another record exists there.
    If a public address, alias or HTTPS target remains, inspect its owner before proceeding.
    Blocky should return the Pi's LAN address for all three. Allow the old public TTL to expire. On home Wi-Fi with Private Relay on and VPN off, open the dashboard and
-   `https://nubank.<domain>/healthz` (expected `ok`).
+   `https://sure.<domain>/` (the Sure sign-in page or your dashboard).
 4. To roll back, restore the saved A and then the wildcard CNAME in Cloudflare with their
    original settings. Restore the previous `PUBLISH_NETBIRD_DNS` setting in `core/.env`.
    Repeat the authoritative checks and confirm the public answers lead to the saved address.
@@ -132,8 +132,7 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/apps/audiobookshelf` | Audiobookshelf | `media` | no |
 | `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, and the Job that wires them | `media` | one login, API keys, Proton VPN key |
 | `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with nightly database dumps | `finance` | app secrets |
-| `k8s/apps/windmill` | Workflow server, PostgreSQL job queue and worker | `finance` | PostgreSQL credentials |
-| `k8s/apps/bank-import` | PDF uploads and bank scripts for Sure | `finance` | Upload and Windmill service tokens |
+| `k8s/apps/windmill` | Shared workflow server, workers and PostgreSQL job queue | `windmill` | PostgreSQL credentials |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
 | `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/infisical` | [Infisical secrets manager](#infisical-secrets-manager) | `infisical` | app keys and passwords for Postgres and Redis |
@@ -271,37 +270,9 @@ revision has not been deployed.
 
 ## Bank jobs in Windmill
 
-Install the platform, publish a bank script, and switch the existing upload route using the [Windmill setup and rollback guide](k8s/apps/windmill/README.md). Other bank scripts can use the same workspace, worker and queue.
+The shared Windmill instance runs scripts from [the workspace](windmill). The Nubank job reads Mexican debit and credit statement PDFs, validates their totals and imports the original PDF, transactions and closing balance into Sure. It uses stable transaction IDs for repeat submissions.
 
-### Import Nubank statements
-
-Send a statement PDF from the Nubank app and its transactions and balance land in Sure. It reads
-both the Cuenta Nu (debit) and the credit card statements. Sending the same PDF again changes
-nothing, and a PDF whose numbers don't match its own summary is refused.
-
-1. In Sure, create two accounts named exactly **Nu Débito** (a cash account) and **Nu Crédito**
-   (a credit card), and an API key with read and write access (Settings → API key).
-2. Complete the Windmill setup above. Existing Shortcuts keep their URL and upload token.
-3. For a new iPhone Shortcut, make a Shortcut named **Enviar a Sure**:
-   - Shortcut details: turn on **Show in Share Sheet**, receiving **PDFs**.
-   - **Get Contents of URL**: `https://nubank.lab.alamst.me/import`, method **POST**, header
-     `X-Token` set to the `UPLOAD_TOKEN`, request body **File**: *Shortcut Input*.
-   - **Show Result**: *Contents of URL*.
-
-Then, in the Nubank app, open a statement, tap Share and choose **Enviar a Sure**. The phone needs
-NetBird on when you're away from home. Without the Shortcut, upload the PDF at
-`https://nubank.lab.alamst.me`.
-
-The debit account in Sure holds the whole statement balance (account, cajitas and secured-credit
-cajita); moves between the account and the cajitas are left out. Credit card MSI purchases
-appear as one charge per instalment, and the card's balance includes what's still pending.
-
-Each PDF is also filed in the account's **Statements** tab in Sure, named with its account and
-period. Sure reads what it can from it first; the import then fills in or corrects the period and
-balances from the statement's checked totals, and its result lists what Sure read and what was
-corrected. The credit card's opening balance stays blank: the statement's "Adeudo del periodo
-anterior" leaves out pending MSI. Filing uses the statement API in
-[the homelab's Sure image](#the-sure-image).
+[Install Windmill](k8s/apps/windmill/README.md), then [publish and run the bank script](windmill/README.md). The same workspace supports additional scripts, schedules and webhooks.
 
 ### The media apps
 
@@ -380,8 +351,7 @@ To move to a newer Sure:
 | Pi, `$DATA_DIR/homeassistant` | Home Assistant's database |
 | Pi, `core/homeassistant`, `core/glance` | Home Assistant and Glance settings, in the repo |
 | Media nodes, `/data` | The media library in `/data/media`, downloads in `/data/torrents` and `/data/usenet`; the same paths inside every media app |
-| Windmill PostgreSQL volume | Workspaces, variables, script versions, job queue and receipts |
-| Cluster volume `nubank-statements` | Every Nubank statement uploaded, imported or refused, with the result of each attempt |
+| Windmill PostgreSQL volume | Workspaces, encrypted variables, script versions, queued inputs and run history |
 | Syncfy, outside the homelab | The Amex login and password, and the card's balance and transactions |
 | Cluster volumes | Each app's settings. `kubectl get pv` lists them; k3s keeps them under `/var/lib/rancher/k3s/storage` on the node that runs the app |
 

@@ -1,12 +1,13 @@
 """Tests on statement text laid out like Nubank's PDFs (made-up people and amounts).
 
-    python -m unittest test_nubank.py
+    cd windmill && python -m unittest discover -s tests
 """
 
 import unittest
+from unittest.mock import patch
 from decimal import Decimal
 
-from workspace.f.banks import nubank as ni
+from f.banks import nubank as ni
 
 DEBIT = """
                                                                              Ana Ejemplo
@@ -153,7 +154,7 @@ class FakeSure:
     def upload_statement(self, account, filename, pdf):
         self.calls.append(("POST statement", filename))
         if self.read is None or self.statement_status:
-            raise ni.SureError(self.statement_status or 404, "statement API")
+            raise RuntimeError(f"statement API HTTP {self.statement_status or 404}")
         return 201, {"data": {"id": "st1", "read_from": ["pdf_text"], **self.read},
                      "meta": {"duplicate": self.duplicate}}
 
@@ -192,23 +193,40 @@ class FileStatement(unittest.TestCase):
         self.assertEqual(result["statement"]["filed"], "ya estaba")
         self.assertIn("Corregido con lo nuestro: nada", ni.render(ni.parse(DEBIT), result))
 
-    def test_a_sure_without_the_statement_api_still_gets_the_transactions(self):
-        sure = FakeSure(read=None)
-        result = self.run_import(sure)
-        self.assertEqual(result["statement"], {"filed": "no (esta versión de Sure no tiene API de estados de cuenta)"})
-        self.assertEqual(result["transactions_created"], len(ni.parse(DEBIT).transactions))
-        self.assertNotIn("PATCH", [c[0] for c in sure.calls])
+    def test_filing_errors_stop_the_import_before_writing_transactions(self):
+        for status in (404, 503):
+            with self.subTest(status=status):
+                sure = FakeSure(statement_status=status)
+                with self.assertRaisesRegex(RuntimeError, str(status)):
+                    self.run_import(sure)
+                self.assertEqual(len(sure.calls), 1)
 
-    def test_a_statement_api_error_does_not_stop_the_transactions(self):
-        sure = FakeSure(read={}, statement_status=500)
-        result = self.run_import(sure)
-        self.assertTrue(result["statement"]["filed"].startswith("no ("))
-        self.assertEqual(result["transactions_created"], len(ni.parse(DEBIT).transactions))
+    def test_missing_statement_id_stops_the_import(self):
+        sure = FakeSure(read={"id": None})
+        with self.assertRaisesRegex(RuntimeError, "filed statement ID"):
+            self.run_import(sure)
+        self.assertEqual(len(sure.calls), 1)
 
     def test_credit_card_opening_is_left_to_sure(self):
         st = ni.parse(CREDIT)
         self.assertIsNone(st.opening)
         self.assertNotIn("opening_balance", ni.statement_fields(st))
+
+
+class WindmillScript(unittest.TestCase):
+    def test_native_file_preview_validates_totals_without_credentials(self):
+        pdf = b"%PDF-fixture"
+        with patch.object(ni, "pdf_text", return_value=DEBIT) as extract, \
+                patch.object(ni.urllib.request, "urlopen") as http:
+            self.assertIn("Movimientos: 4", ni.main(pdf, dry_run=True))
+            extract.assert_called_once_with(pdf)
+            http.assert_not_called()
+
+    def test_invalid_file_fails_the_run_before_contacting_sure(self):
+        with patch.object(ni.urllib.request, "urlopen") as http:
+            with self.assertRaises(ni.StatementError):
+                ni.main(b"not a PDF")
+            http.assert_not_called()
 
 
 if __name__ == "__main__":

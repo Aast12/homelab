@@ -6,7 +6,7 @@ spec:
   chart: windmill
   repo: https://windmill-labs.github.io/windmill-helm-charts/
   version: 4.0.355
-  targetNamespace: finance
+  targetNamespace: windmill
   set:
     windmill.databaseUrlSecretName: windmill-secrets
   valuesContent: |-
@@ -31,9 +31,3 @@ spec:
           extraEnv:
             - {name: BASE_INTERNAL_URL, value: "http://windmill-app:8000"}
           terminationGracePeriodSeconds: 120
-          podSecurityContext: {fsGroup: 10001}
-          volumes:
-            - name: statements
-              persistentVolumeClaim: {claimName: nubank-statements}
-          volumeMounts:
-            - {name: statements, mountPath: /statements}

@@ -19,14 +19,10 @@ Windmill entry point: f/banks/nubank.
 
 from __future__ import annotations
 
-import base64
 import dataclasses
 import datetime as dt
 import hashlib
 import io
-import fcntl
-import tempfile
-from pathlib import Path
 import json
 import os
 import re
@@ -44,12 +40,6 @@ SOURCE = "nubank"
 
 class StatementError(Exception):
     """The PDF is not a statement we know, or it does not add up."""
-
-
-class SureError(RuntimeError):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
 
 
 @dataclasses.dataclass
@@ -310,8 +300,7 @@ class Sure:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")[:500]
-            raise SureError(e.code, f"Sure {method} {path}: HTTP {e.code} {detail}") from None
+            raise RuntimeError(f"Sure {method} {path}: HTTP {e.code}") from None
 
     def account_id(self, name: str) -> str:
         _, res = self.call("GET", "/api/v1/accounts?per_page=100")
@@ -353,22 +342,17 @@ def same(field: str, a: str | None, b: str | None) -> bool:
 def file_statement(st: Statement, pdf: bytes, account: str, account_name: str, sure: Sure) -> dict:
     """Send the PDF to Sure's statement API and keep what Sure read from it."""
     name = f"{account_name} {st.period_start} a {st.period_end}.pdf"
-    try:
-        _, res = sure.upload_statement(account, name, pdf)
-    except SureError as e:
-        if e.status == 404:
-            return {"filed": "no (esta versión de Sure no tiene API de estados de cuenta)"}
-        return {"filed": f"no ({e})"}
+    _, res = sure.upload_statement(account, name, pdf)
     data = res.get("data") or {}
+    if not data.get("id"):
+        raise RuntimeError("Sure did not return a filed statement ID")
     return {"filed": "ya estaba" if (res.get("meta") or {}).get("duplicate") else "sí",
-            "id": data.get("id"), "read_from": data.get("read_from"),
+            "id": data["id"], "read_from": data.get("read_from"),
             "sure_read": {f: data.get(f) for f in STATEMENT_FIELDS}}
 
 
 def complete_statement(st: Statement, filed: dict, sure: Sure) -> dict:
     """Correct, from our checked values, what Sure read wrong or left blank."""
-    if not filed.get("id"):
-        return filed
     ours = statement_fields(st)
     fixes = {f: v for f, v in ours.items() if not same(f, filed["sure_read"].get(f), v)}
     if fixes:
@@ -425,97 +409,29 @@ def render(st: Statement, result: dict | None) -> str:
         lines += [f"Nuevos en Sure: {result['transactions_created']}",
                   f"Ya estaban: {result['transactions_already_there']}",
                   f"Estado de cuenta en Sure: {s['filed']}"]
-        if s.get("id"):
-            read = {f: v for f, v in s["sure_read"].items() if v is not None}
-            lines.append(f"Sure leyó ({', '.join(s.get('read_from') or []) or 'nada'}): "
-                         + (", ".join(f"{LABELS[f]} {v}" for f, v in read.items()) or "nada"))
-            lines.append("Corregido con lo nuestro: " + (", ".join(
-                f"{LABELS[f]} {old or 'vacío'} → {new}" for f, (old, new) in s["corrected"].items()) or "nada"))
+        read = {f: v for f, v in s["sure_read"].items() if v is not None}
+        lines.append(f"Sure leyó ({', '.join(s.get('read_from') or []) or 'nada'}): "
+                     + (", ".join(f"{LABELS[f]} {v}" for f, v in read.items()) or "nada"))
+        lines.append("Corregido con lo nuestro: " + (", ".join(
+            f"{LABELS[f]} {old or 'vacío'} → {new}" for f, (old, new) in s["corrected"].items()) or "nada"))
     else:
         lines.append("(prueba: no se escribió nada en Sure)")
     return "\n".join(lines) + "\n"
 
 
-def main(digest: str, filename_b64: str = "", dry_run: bool = False) -> dict:
-    """Import a content-addressed upload from the shared bank archive."""
-    if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise ValueError("invalid upload reference")
-    filename = base64.b64decode(filename_b64, validate=True).decode()
-    folder = Path(os.environ.get("STATEMENTS_DIR", "/statements"))
-    base = folder / digest[:16]
-    source = base.with_suffix(".pdf")
-    if not source.exists():
-        source = base.with_suffix(".bin")
-    pdf = source.read_bytes()
-    if hashlib.sha256(pdf).hexdigest() != digest:
-        raise ValueError("archive checksum mismatch")
+def main(pdf: bytes, dry_run: bool = False) -> str:
+    """Check a statement and optionally import it into Sure."""
+    if len(pdf) > 25 * 1024 * 1024 or not pdf.startswith(b"%PDF-"):
+        raise StatementError("Expected a statement PDF of at most 25 MiB")
+    statement = parse(pdf_text(pdf))
+    if dry_run:
+        return render(statement, None)
 
-    st = None
-    try:
-        if not pdf.startswith(b"%PDF"):
-            raise StatementError("the upload is not a PDF")
-        st = parse(pdf_text(pdf))
-        result = None
-        if not dry_run:
-            # Windmill supplies a short-lived job token. The upload service has no Sure key.
-            request = urllib.request.Request(
-                os.environ["BASE_INTERNAL_URL"] + "/api/w/" + os.environ["WM_WORKSPACE"]
-                + "/variables/get_value/f/banks/sure_api_key",
-                headers={"Authorization": "Bearer " + os.environ["WM_TOKEN"]})
-            with urllib.request.urlopen(request, timeout=10) as response:
-                key = json.load(response)
-            sure = Sure("http://sure-web.finance.svc.cluster.local", key)
-            result = import_statement(st, pdf, sure, {"debit": "Nu Débito", "credit": "Nu Crédito"})
-        status, message = 200, render(st, result)
-    except StatementError as exc:
-        status, message = 422, f"Not imported: {exc}"
-    except Exception as exc:
-        status, message = 502, f"Import did not finish: {exc}"
-
-    metadata = base.with_suffix(".json")
-    # Serialize attempts even if the same file is submitted twice during a worker rollout.
-    with source.open("rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        record = json.loads(metadata.read_text()) if metadata.exists() else {}
-        record["filename"] = filename or record.get("filename", "")
-        if st is not None:
-            record["statement"] = {"kind": st.kind, "account": st.account_ref,
-                                   "period": [str(st.period_start), str(st.period_end)],
-                                   "balance": str(st.balance), "movements": len(st.transactions)}
-        job = str(uuid.UUID(os.environ["WM_JOB_ID"]))
-        record.setdefault("attempts", []).append({
-            "job_id": job,
-            "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-            "status": status, "message": message.strip()})
-        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
-            try:
-                os.fchmod(tmp.fileno(), 0o660)
-                tmp.write(json.dumps(record, ensure_ascii=False, indent=2).encode())
-                tmp.flush()
-                os.fsync(tmp.fileno())
-                os.replace(tmp.name, metadata)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
-        index = folder / ".receipts"
-        index.mkdir(exist_ok=True)
-        link = index / job
-        try:
-            link.symlink_to(Path("..") / metadata.name)
-        except FileExistsError:
-            if link.resolve() != metadata.resolve():
-                raise RuntimeError("Receipt points to a different statement")
-    if status == 502:
-        raise RuntimeError("Import did not finish. See the private statement archive for details.")
-    return {"status": status, "message": message}
-
-
-if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="Preview a Nubank statement locally.")
-    parser.add_argument("command", choices=["parse"])
-    parser.add_argument("pdf", type=Path)
-    statement = parse(pdf_text(parser.parse_args().pdf.read_bytes()))
-    print(render(statement, None), end="")
-    print(json.dumps(statement.checks, indent=2, ensure_ascii=False))
-    for transaction in statement.transactions:
-        print(f"{transaction.date}  {transaction.amount:>12}  {transaction.name}")
+    request = urllib.request.Request(
+        f"{os.environ['BASE_INTERNAL_URL']}/api/w/{os.environ['WM_WORKSPACE']}"
+        "/variables/get_value/f/banks/sure_api_key",
+        headers={"Authorization": "Bearer " + os.environ["WM_TOKEN"]})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        sure = Sure("http://sure-web.finance.svc.cluster.local", json.load(response))
+    result = import_statement(statement, pdf, sure, {"debit": "Nu Débito", "credit": "Nu Crédito"})
+    return render(statement, result)

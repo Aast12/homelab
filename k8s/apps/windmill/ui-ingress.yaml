@@ -1,6 +1,6 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
-metadata: {name: windmill, namespace: finance}
+metadata: {name: windmill, namespace: windmill}
 spec:
   ingressClassName: traefik
   tls: [{hosts: [windmill.lab.alamst.me]}]
