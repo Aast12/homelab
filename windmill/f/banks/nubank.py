@@ -1,3 +1,6 @@
+# requirements:
+# pypdf==6.21.4
+
 """Import Nubank México statements (PDF) into Sure.
 
 Two statement kinds are recognised:
@@ -11,28 +14,22 @@ Each statement is checked against its own summary before anything is written,
 and every transaction carries a stable external id, so importing the same PDF
 again changes nothing.
 
-  python nubank_import.py parse statement.pdf     # print what would be imported
-  python nubank_import.py serve                   # HTTP upload service
+Windmill entry point: f/banks/nubank.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import email.parser
-import email.policy
 import hashlib
-import hmac
 import io
 import json
 import os
 import re
-import sys
 import urllib.error
 import urllib.request
 import uuid
 from decimal import Decimal
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MONTHS = {m: i + 1 for i, m in enumerate(
     "ENE FEB MAR ABR MAY JUN JUL AGO SEP OCT NOV DIC".split())}
@@ -43,12 +40,6 @@ SOURCE = "nubank"
 
 class StatementError(Exception):
     """The PDF is not a statement we know, or it does not add up."""
-
-
-class SureError(RuntimeError):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
 
 
 @dataclasses.dataclass
@@ -69,10 +60,10 @@ class Statement:
     period_end: dt.date
     balance: Decimal         # debit: money held; credit: amount owed
     transactions: list[Txn]
-    checks: dict[str, str]
     # debit only: the credit statement's "Adeudo del periodo anterior" leaves out
     # pending MSI, so it is not the opening of the balance above
     opening: Decimal | None = None
+    primary_holder: str = ""
 
 
 def money(s: str) -> Decimal:
@@ -84,7 +75,7 @@ def date_of(d: str, mon: str, y: str) -> dt.date:
 
 
 def pdf_text(data: bytes) -> str:
-    import pypdf  # installed in the container; imported late so tests run without it
+    import pypdf
 
     reader = pypdf.PdfReader(io.BytesIO(data))
     return "\n".join(p.extract_text(extraction_mode="layout") for p in reader.pages)
@@ -162,14 +153,12 @@ def parse_debit(text: str) -> Statement:
     line = re.compile(rf"^\s*{DATE}\s{{2,}}(.+?)\s{{2,}}{AMOUNT}\s*$")
     txns: list[Txn] = []
     current: Txn | None = None
-    skipped_cajita = 0
     for raw in body.splitlines():
         m = line.match(raw)
         if m:
             d, mon, y, name, sign, amt = m.groups()
             name = " ".join(name.split())
             if CAJITA_MOVE.match(name):
-                skipped_cajita += 1
                 current = None
                 continue
             value = money(amt)
@@ -207,12 +196,7 @@ def parse_debit(text: str) -> Statement:
     if fees:
         txns.append(Txn(end, "Comisiones cobradas por Nu", fees))
 
-    return Statement("debit", acct, start, end, closing, txns, {
-        "movements in = Depósitos": str(deposits),
-        "movements out = Gastos": str(-spending),
-        "opening + in - out - fees + interest = closing": str(closing),
-        "cajita moves skipped": str(skipped_cajita),
-    }, opening=opening)
+    return Statement("debit", acct, start, end, closing, txns, opening=opening)
 
 
 # ------------------------------------------------------------------ credit
@@ -286,12 +270,10 @@ def parse_credit(text: str) -> Statement:
 
     regular = summary_amount(text, "Saldo cargos regulares")
     msi = summary_amount(text, "Saldo cargos a meses")
-    return Statement("credit", card, begin, end, regular + msi, txns, {
-        "charges = Total de cargos": str(charges),
-        "credits = Total de abonos": str(credits),
-        "revolving-balance credit skipped": str(revolving_credits),
-        "balance = regular + pending MSI": f"{regular} + {msi}",
-    })
+    holders = {" ".join(name.split()).casefold() for name in
+               re.findall(r"(?m)^\s*Tarjeta titular:[ \t]*([^\r\n]*)$", text)}
+    primary_holder = holders.pop() if len(holders) == 1 else ""
+    return Statement("credit", card, begin, end, regular + msi, txns, primary_holder=primary_holder)
 
 
 # ------------------------------------------------------------------ Sure
@@ -309,15 +291,7 @@ class Sure:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")[:500]
-            raise SureError(e.code, f"Sure {method} {path}: HTTP {e.code} {detail}") from None
-
-    def account_id(self, name: str) -> str:
-        _, res = self.call("GET", "/api/v1/accounts?per_page=100")
-        for a in res.get("accounts", res.get("data", [])):
-            if a.get("name") == name:
-                return a["id"]
-        raise RuntimeError(f"no Sure account named {name!r}; create it in Sure first")
+            raise RuntimeError(f"Sure {method} {path}: HTTP {e.code}") from None
 
     def upload_statement(self, account: str, filename: str, pdf: bytes) -> tuple[int, dict]:
         boundary = uuid.uuid4().hex
@@ -352,35 +326,39 @@ def same(field: str, a: str | None, b: str | None) -> bool:
 def file_statement(st: Statement, pdf: bytes, account: str, account_name: str, sure: Sure) -> dict:
     """Send the PDF to Sure's statement API and keep what Sure read from it."""
     name = f"{account_name} {st.period_start} a {st.period_end}.pdf"
-    try:
-        _, res = sure.upload_statement(account, name, pdf)
-    except SureError as e:
-        if e.status == 404:
-            return {"filed": "no (esta versión de Sure no tiene API de estados de cuenta)"}
-        return {"filed": f"no ({e})"}
+    _, res = sure.upload_statement(account, name, pdf)
     data = res.get("data") or {}
+    if not data.get("id"):
+        raise RuntimeError("Sure did not return a filed statement ID")
+    if (data.get("account") or {}).get("id") != account:
+        raise StatementError("The filed PDF belongs to a different or unassigned Sure account")
     return {"filed": "ya estaba" if (res.get("meta") or {}).get("duplicate") else "sí",
-            "id": data.get("id"), "read_from": data.get("read_from"),
+            "id": data["id"], "read_from": data.get("read_from"),
             "sure_read": {f: data.get(f) for f in STATEMENT_FIELDS}}
 
 
-def complete_statement(st: Statement, filed: dict, sure: Sure) -> dict:
+def complete_statement(st: Statement, filed: dict, account: str, sure: Sure) -> dict:
     """Correct, from our checked values, what Sure read wrong or left blank."""
-    if not filed.get("id"):
-        return filed
     ours = statement_fields(st)
     fixes = {f: v for f, v in ours.items() if not same(f, filed["sure_read"].get(f), v)}
     if fixes:
         sure.call("PATCH", f"/api/v1/account_statements/{filed['id']}",
-                  {"statement": {**fixes, "currency": "MXN"}})
+                  {"expected_account_id": account, "statement": {**fixes, "currency": "MXN"}})
     return {**filed, "corrected": {f: [filed["sure_read"].get(f), v] for f, v in fixes.items()}}
 
 
-def import_statement(st: Statement, pdf: bytes, sure: Sure, names: dict[str, str]) -> dict:
-    account = sure.account_id(names[st.kind])
+def import_statement(st: Statement, pdf: bytes, sure: Sure, target: dict) -> dict:
+    if st.kind == "credit" and (not st.primary_holder or
+                                st.primary_holder != " ".join(target["primary_holder"].split()).casefold()):
+        raise StatementError("The cardholder does not match the configured Nubank account")
+    if st.account_ref != target["statement_ref"]:
+        raise StatementError("The statement does not match the configured Nubank account")
+    account = str(uuid.UUID(target["sure_account_id"]))
+    name = "Nu Débito" if st.kind == "debit" else "Nu Crédito"
     # The statement goes to Sure first, so what Sure reads on its own is on record
     # before anything of ours is written.
-    filed = file_statement(st, pdf, account, names[st.kind], sure)
+    filed = file_statement(st, pdf, account, name, sure)
+    filed = complete_statement(st, filed, account, sure)
     created = existing = 0
     for t in st.transactions:
         status, _ = sure.call("POST", "/api/v1/transactions", {"transaction": {
@@ -402,153 +380,13 @@ def import_statement(st: Statement, pdf: bytes, sure: Sure, names: dict[str, str
         "account_id": account, "date": st.period_end.isoformat(), "amount": str(st.balance),
         "notes": f"Saldo según estado de cuenta Nu {st.period_start} a {st.period_end}"}})
     return {
-        "account": names[st.kind],
+        "account": name,
         "period": f"{st.period_start} to {st.period_end}",
         "transactions_created": created,
         "transactions_already_there": existing,
         "balance": str(st.balance),
-        "statement": complete_statement(st, filed, sure),
+        "statement": filed,
     }
-
-
-# ------------------------------------------------------------------ HTTP
-
-PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Nubank a Sure</title>
-<style>body{font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;padding:16px;background:#fff;color:#111}
-input,button{font-size:16px;width:100%;margin:8px 0;padding:10px;box-sizing:border-box}
-pre{white-space:pre-wrap;background:#f3f3f3;padding:12px;border-radius:8px}
-@media (prefers-color-scheme: dark){body{background:#111;color:#eee}pre{background:#222}}</style></head>
-<body><h1>Estado de cuenta Nu → Sure</h1>
-<form id="f"><input type="password" id="t" placeholder="Token" autocomplete="current-password">
-<input type="file" id="p" accept="application/pdf"><button>Importar</button></form><pre id="out"></pre>
-<script>
-const t = document.getElementById('t');
-try { t.value = localStorage.getItem('token') || ''; } catch (e) {}
-document.getElementById('f').onsubmit = async (e) => {
-  e.preventDefault();
-  const out = document.getElementById('out'), file = document.getElementById('p').files[0];
-  if (!file) { out.textContent = 'Elige un PDF.'; return; }
-  try { localStorage.setItem('token', t.value); } catch (e) {}
-  out.textContent = 'Importando…';
-  const r = await fetch('import', {method: 'POST', body: file,
-    headers: {'X-Token': t.value, 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name)}});
-  out.textContent = await r.text();
-};
-</script></body></html>"""
-
-
-def pdf_from_request(ctype: str, body: bytes) -> tuple[bytes, str]:
-    if ctype.startswith("multipart/form-data"):
-        msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
-            f"Content-Type: {ctype}\r\n\r\n".encode() + body)
-        for part in msg.iter_parts():
-            data = part.get_payload(decode=True) or b""
-            if data.startswith(b"%PDF"):
-                return data, part.get_filename() or "estado-de-cuenta.pdf"
-        raise StatementError("no PDF in the upload")
-    if not body.startswith(b"%PDF"):
-        raise StatementError("the upload is not a PDF")
-    return body, "estado-de-cuenta.pdf"
-
-
-class Handler(BaseHTTPRequestHandler):
-    server_version = "nubank-import"
-
-    def send(self, status: int, body: str, ctype: str = "text/plain; charset=utf-8") -> None:
-        data = body.encode()
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_request(self, code="-", size="-") -> None:
-        self.log_message("HTTP %s", code)  # omit the client-supplied request line
-
-    def do_GET(self) -> None:
-        if self.path == "/healthz":
-            return self.send(200, "ok")
-        if self.path == "/":
-            return self.send(200, PAGE, "text/html; charset=utf-8")
-        self.send(404, "not found")
-
-    def do_POST(self) -> None:
-        if not self.path.startswith("/import"):
-            return self.send(404, "not found")
-        token = os.environ["UPLOAD_TOKEN"]
-        if not hmac.compare_digest(self.headers.get("X-Token", ""), token):
-            return self.send(401, "wrong or missing token")
-        size = int(self.headers.get("Content-Length") or 0)
-        if not 0 < size <= 25 * 1024 * 1024:
-            return self.send(413, "send one PDF of at most 25 MB")
-        body = self.rfile.read(size)
-        named = urllib.request.unquote(self.headers.get("X-Filename", ""))
-        st = None
-        try:
-            pdf, filename = pdf_from_request(self.headers.get("Content-Type", ""), body)
-        except StatementError as e:   # kept as uploaded, to see what was sent
-            return self.finish_upload(body, named, None, 422, f"Not imported: {e}")
-        filename = named or filename
-        try:
-            st = parse(pdf_text(pdf))
-            if "dry_run" in self.path:
-                return self.finish_upload(pdf, filename, st, 200, render(st, None))
-            result = import_statement(st, pdf, Sure(os.environ["SURE_URL"], os.environ["SURE_API_KEY"]), {
-                "debit": os.environ.get("SURE_DEBIT_ACCOUNT", "Nu Débito"),
-                "credit": os.environ.get("SURE_CREDIT_ACCOUNT", "Nu Crédito")})
-            self.finish_upload(pdf, filename, st, 200, render(st, result))
-        except StatementError as e:
-            self.finish_upload(pdf, filename, st, 422, f"Not imported: {e}")
-        except Exception as e:  # noqa: BLE001 - reported to the person uploading
-            self.finish_upload(pdf, filename, st, 502, f"Not imported: {e}")
-
-    def finish_upload(self, data: bytes, filename: str, st: "Statement | None",
-                      status: int, message: str) -> None:
-        sha = keep_upload(data, filename, st, status, message)
-        self.log_message("upload %s: HTTP %d", sha, status)
-        self.send(status, message)
-
-
-def keep_upload(data: bytes, filename: str, st: "Statement | None", status: int, message: str) -> str:
-    """Store every upload, imported or not, with the outcome of each attempt.
-
-    STATEMENTS_DIR/<sha256[:16]>.pdf holds the file (.bin if it is not a PDF);
-    the .json next to it lists every attempt. Sending the same file again adds
-    an attempt, not a copy.
-    """
-    sha = hashlib.sha256(data).hexdigest()[:16]
-    folder = os.environ.get("STATEMENTS_DIR", "/statements")
-    try:
-        os.makedirs(folder, exist_ok=True)
-        base = os.path.join(folder, sha)
-        ext = ".pdf" if data.startswith(b"%PDF") else ".bin"
-        if not os.path.exists(base + ext):
-            with open(base + ext, "wb") as f:
-                f.write(data)
-        record = {}
-        if os.path.exists(base + ".json"):
-            with open(base + ".json") as f:
-                record = json.load(f)
-        attempts = record.get("attempts", [])
-        attempts.append({
-            "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-            "status": status,
-            "message": message.strip(),
-        })
-        with open(base + ".json", "w") as f:
-            json.dump({
-                "filename": filename or record.get("filename", ""),
-                # a later attempt that fails before parsing keeps what an earlier one read
-                "statement": record.get("statement") if st is None else {
-                    "kind": st.kind, "account": st.account_ref,
-                    "period": [str(st.period_start), str(st.period_end)],
-                    "balance": str(st.balance), "movements": len(st.transactions)},
-                "attempts": attempts,
-            }, f, ensure_ascii=False, indent=2)
-    except OSError as e:          # storage trouble must not hide the import result
-        print(f"could not keep upload {sha}: {e}", file=sys.stderr)
-    return sha
 
 
 LABELS = {"period_start_on": "inicio", "period_end_on": "fin",
@@ -564,32 +402,33 @@ def render(st: Statement, result: dict | None) -> str:
         lines += [f"Nuevos en Sure: {result['transactions_created']}",
                   f"Ya estaban: {result['transactions_already_there']}",
                   f"Estado de cuenta en Sure: {s['filed']}"]
-        if s.get("id"):
-            read = {f: v for f, v in s["sure_read"].items() if v is not None}
-            lines.append(f"Sure leyó ({', '.join(s.get('read_from') or []) or 'nada'}): "
-                         + (", ".join(f"{LABELS[f]} {v}" for f, v in read.items()) or "nada"))
-            lines.append("Corregido con lo nuestro: " + (", ".join(
-                f"{LABELS[f]} {old or 'vacío'} → {new}" for f, (old, new) in s["corrected"].items()) or "nada"))
+        read = {f: v for f, v in s["sure_read"].items() if v is not None}
+        lines.append(f"Sure leyó ({', '.join(s.get('read_from') or []) or 'nada'}): "
+                     + (", ".join(f"{LABELS[f]} {v}" for f, v in read.items()) or "nada"))
+        lines.append("Corregido con lo nuestro: " + (", ".join(
+            f"{LABELS[f]} {old or 'vacío'} → {new}" for f, (old, new) in s["corrected"].items()) or "nada"))
     else:
         lines.append("(prueba: no se escribió nada en Sure)")
     return "\n".join(lines) + "\n"
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) >= 3 and argv[1] == "parse":
-        st = parse(pdf_text(open(argv[2], "rb").read()))
-        print(render(st, None), end="")
-        print(json.dumps(st.checks, indent=2, ensure_ascii=False))
-        for t in st.transactions:
-            print(f"{t.date}  {t.amount:>12}  {t.name}")
-        return 0
-    if len(argv) == 2 and argv[1] == "serve":
-        port = int(os.environ.get("PORT", "8080"))
-        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
-        return 0
-    print(__doc__, file=sys.stderr)
-    return 2
+def bank_variable(name: str) -> str:
+    request = urllib.request.Request(
+        f"{os.environ['BASE_INTERNAL_URL']}/api/w/{os.environ['WM_WORKSPACE']}/variables/get_value/f/banks/{name}",
+        headers={"Authorization": "Bearer " + os.environ["WM_TOKEN"]})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
 
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+def main(pdf: bytes, dry_run: bool = False) -> str:
+    """Check a statement and optionally import it into Sure."""
+    if len(pdf) > 25 * 1024 * 1024 or not pdf.startswith(b"%PDF-"):
+        raise StatementError("Expected a statement PDF of at most 25 MiB")
+    statement = parse(pdf_text(pdf))
+    if dry_run:
+        return render(statement, None)
+
+    target = json.loads(bank_variable(f"nubank_{statement.kind}"))
+    sure = Sure("http://sure-web.finance.svc.cluster.local", bank_variable("sure_api_key"))
+    result = import_statement(statement, pdf, sure, target)
+    return render(statement, result)

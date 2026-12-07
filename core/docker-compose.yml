@@ -23,7 +23,7 @@ services:
     ports:
       - "${PI_IP}:53:53/tcp"
       - "${PI_IP}:53:53/udp"
-      - "4000:4000/tcp"
+      - "127.0.0.1:4000:4000/tcp"
     environment:
       - TZ=${TZ}
       # a folder: Blocky merges every file in it, in name order

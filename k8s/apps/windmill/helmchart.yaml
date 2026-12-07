@@ -1,0 +1,33 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: windmill
+spec:
+  chart: windmill
+  repo: https://windmill-labs.github.io/windmill-helm-charts/
+  version: 4.0.355
+  targetNamespace: windmill
+  set:
+    windmill.databaseUrlSecretName: windmill-secrets
+  valuesContent: |-
+    postgresql: {enabled: false}
+    ingress: {enabled: false}
+    serviceAccount: {automountServiceAccountToken: false}
+    windmill:
+      baseDomain: windmill.lab.alamst.me
+      baseProtocol: https
+      databaseUrlSecretKey: DATABASE_URL
+      appReplicas: 1
+      extraReplicas: 0
+      imagePullPolicy: IfNotPresent
+      workerGroups:
+        - name: default
+          replicas: 1
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 2Gi}
+          privileged: false
+          automountServiceAccountToken: false
+          extraEnv:
+            - {name: BASE_INTERNAL_URL, value: "http://windmill-app:8000"}
+          terminationGracePeriodSeconds: 120

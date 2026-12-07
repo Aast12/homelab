@@ -1,12 +1,13 @@
 """Tests on statement text laid out like Nubank's PDFs (made-up people and amounts).
 
-    python -m unittest test_nubank_import.py
+    cd windmill && python -m unittest discover -s tests
 """
 
 import unittest
+from unittest.mock import patch
 from decimal import Decimal
 
-import nubank_import as ni
+from f.banks import nubank as ni
 
 DEBIT = """
                                                                              Ana Ejemplo
@@ -141,38 +142,17 @@ class WrappedYearsAndRevolvingBalance(unittest.TestCase):
         self.assertEqual(len(st.transactions), 5)
 
 
-class KeepUploads(unittest.TestCase):
-    def test_every_upload_is_kept_once_with_each_attempt(self):
-        import json, os, tempfile
-        with tempfile.TemporaryDirectory() as d:
-            os.environ["STATEMENTS_DIR"] = d
-            st = ni.parse(DEBIT)
-            sha = ni.keep_upload(b"%PDF-1.7 a", "oct.pdf", st, 200, "ok")
-            self.assertEqual(ni.keep_upload(b"%PDF-1.7 a", "oct.pdf", None, 422, "Not imported: x"), sha)
-            ni.keep_upload(b"hello", "", None, 422, "Not imported: not a PDF")
-            files = sorted(os.listdir(d))
-            self.assertEqual(len(files), 4)                       # two uploads, each file + json
-            self.assertTrue(any(f.endswith(".bin") for f in files))
-            with open(os.path.join(d, sha + ".json")) as f:
-                rec = json.load(f)
-            self.assertEqual([a["status"] for a in rec["attempts"]], [200, 422])
-            self.assertEqual(rec["statement"]["period"], ["2026-09-01", "2026-09-30"])
-
-
 class FakeSure:
     """Records every call; answers the statement upload with `read` (None: no statement API)."""
 
     def __init__(self, read=None, duplicate=False, statement_status=None):
         self.calls, self.read, self.duplicate, self.statement_status = [], read, duplicate, statement_status
 
-    def account_id(self, name):
-        return "acct-" + name
-
     def upload_statement(self, account, filename, pdf):
         self.calls.append(("POST statement", filename))
         if self.read is None or self.statement_status:
-            raise ni.SureError(self.statement_status or 404, "statement API")
-        return 201, {"data": {"id": "st1", "read_from": ["pdf_text"], **self.read},
+            raise RuntimeError(f"statement API HTTP {self.statement_status or 404}")
+        return 201, {"data": {"id": "st1", "account": {"id": account}, "read_from": ["pdf_text"], **self.read},
                      "meta": {"duplicate": self.duplicate}}
 
     def call(self, method, path, body=None, **_):
@@ -181,20 +161,20 @@ class FakeSure:
 
 
 class FileStatement(unittest.TestCase):
-    names = {"debit": "Nu Débito", "credit": "Nu Crédito"}
+    target = {"statement_ref": "00011112222", "sure_account_id": "00000000-0000-4000-8000-000000000001"}
 
     def run_import(self, sure):
-        return ni.import_statement(ni.parse(DEBIT), b"%PDF", sure, self.names)
+        return ni.import_statement(ni.parse(DEBIT), b"%PDF", sure, self.target)
 
     def test_sure_reads_first_and_we_correct_what_it_got_wrong_or_left_blank(self):
         sure = FakeSure(read={"period_start_on": None, "period_end_on": None,
                               "opening_balance": "1000.0", "closing_balance": "1209.7"})
         result = self.run_import(sure)
         self.assertEqual(sure.calls[0], ("POST statement", "Nu Débito 2026-09-01 a 2026-09-30.pdf"))
-        self.assertEqual([c[0] for c in sure.calls[1:-1]], ["POST"] * (len(sure.calls) - 2))   # transactions, balance
-        method, path, body = sure.calls[-1]
+        self.assertEqual([c[0] for c in sure.calls[2:]], ["POST"] * (len(sure.calls) - 2))   # transactions, balance
+        method, path, body = sure.calls[1]
         self.assertEqual((method, path), ("PATCH", "/api/v1/account_statements/st1"))
-        self.assertEqual(body, {"statement": {"period_start_on": "2026-09-01", "period_end_on": "2026-09-30",
+        self.assertEqual(body, {"expected_account_id": self.target["sure_account_id"], "statement": {"period_start_on": "2026-09-01", "period_end_on": "2026-09-30",
                                               "closing_balance": "1209.75", "currency": "MXN"}})
         self.assertEqual(result["statement"]["corrected"]["closing_balance"], ["1209.7", "1209.75"])
         self.assertNotIn("opening_balance", result["statement"]["corrected"])   # 1000.0 == 1000.00
@@ -210,18 +190,41 @@ class FileStatement(unittest.TestCase):
         self.assertEqual(result["statement"]["filed"], "ya estaba")
         self.assertIn("Corregido con lo nuestro: nada", ni.render(ni.parse(DEBIT), result))
 
-    def test_a_sure_without_the_statement_api_still_gets_the_transactions(self):
-        sure = FakeSure(read=None)
-        result = self.run_import(sure)
-        self.assertEqual(result["statement"], {"filed": "no (esta versión de Sure no tiene API de estados de cuenta)"})
-        self.assertEqual(result["transactions_created"], len(ni.parse(DEBIT).transactions))
-        self.assertNotIn("PATCH", [c[0] for c in sure.calls])
+    def test_filing_errors_stop_the_import_before_writing_transactions(self):
+        for status in (404, 503):
+            with self.subTest(status=status):
+                sure = FakeSure(statement_status=status)
+                with self.assertRaisesRegex(RuntimeError, str(status)):
+                    self.run_import(sure)
+                self.assertEqual(len(sure.calls), 1)
 
-    def test_a_statement_api_error_does_not_stop_the_transactions(self):
-        sure = FakeSure(read={}, statement_status=500)
-        result = self.run_import(sure)
-        self.assertTrue(result["statement"]["filed"].startswith("no ("))
-        self.assertEqual(result["transactions_created"], len(ni.parse(DEBIT).transactions))
+    def test_missing_statement_id_stops_the_import(self):
+        sure = FakeSure(read={"id": None})
+        with self.assertRaisesRegex(RuntimeError, "filed statement ID"):
+            self.run_import(sure)
+        self.assertEqual(len(sure.calls), 1)
+
+    def test_different_statement_owner_is_rejected_before_upload(self):
+        for fixture in (DEBIT, CREDIT):
+            st = ni.parse(fixture)
+            sure = FakeSure(read={})
+            with self.subTest(kind=st.kind), self.assertRaisesRegex(ni.StatementError, "configured Nubank"):
+                ni.import_statement(st, b"%PDF", sure, {**self.target, "statement_ref": "9999", "primary_holder": "Ana Ejemplo"})
+            self.assertEqual(sure.calls, [])
+
+    def test_credit_suffix_shared_by_another_holder_is_rejected(self):
+        sure = FakeSure(read={})
+        with self.assertRaisesRegex(ni.StatementError, "cardholder"):
+            ni.import_statement(ni.parse(CREDIT), b"%PDF", sure, {
+                **self.target, "statement_ref": "1234", "primary_holder": "Another Person"})
+        self.assertEqual(sure.calls, [])
+
+    def test_filed_pdf_must_belong_to_the_selected_account(self):
+        for account in (None, {"id": "another"}):
+            sure = FakeSure(read={"account": account}, duplicate=True)
+            with self.subTest(account=account), self.assertRaisesRegex(ni.StatementError, "filed PDF"):
+                self.run_import(sure)
+            self.assertEqual(len(sure.calls), 1)
 
     def test_credit_card_opening_is_left_to_sure(self):
         st = ni.parse(CREDIT)
@@ -229,43 +232,20 @@ class FileStatement(unittest.TestCase):
         self.assertNotIn("opening_balance", ni.statement_fields(st))
 
 
-class Upload(unittest.TestCase):
-    def test_upload_details_reach_response_and_archive_but_not_logs(self):
-        import contextlib, io, json, os, tempfile, threading, urllib.request
-        from pathlib import Path
-        from unittest.mock import patch
+class WindmillScript(unittest.TestCase):
+    def test_native_file_preview_validates_totals_without_credentials(self):
+        pdf = b"%PDF-fixture"
+        with patch.object(ni, "pdf_text", return_value=DEBIT) as extract, \
+                patch.object(ni.urllib.request, "urlopen") as http:
+            self.assertIn("Movimientos: 4", ni.main(pdf, dry_run=True))
+            extract.assert_called_once_with(pdf)
+            http.assert_not_called()
 
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STATEMENTS_DIR=folder, UPLOAD_TOKEN="test"), \
-                patch.object(ni, "pdf_text", return_value=DEBIT), contextlib.redirect_stderr(io.StringIO()) as logs, \
-                ni.ThreadingHTTPServer(("127.0.0.1", 0), ni.Handler) as server:
-            thread = threading.Thread(target=server.handle_request)
-            thread.start()
-            req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/import?dry_run&private-query",
-                                         data=b"%PDF-test", headers={"X-Token": "test", "X-Filename": "private.pdf"})
-            with urllib.request.urlopen(req, timeout=5) as response:
-                result = response.read().decode()
-            thread.join()
-            record = next(Path(folder).glob("*.json"))
-            self.assertEqual(json.loads(record.read_text())["attempts"][0]["message"], result.strip())
-            self.assertIn("1,209.75", result)
-            self.assertIn(f"upload {record.stem}: HTTP 200", logs.getvalue())
-            for private in ("private.pdf", "00011112222", "1,209.75", "2026-09-30", "Movimientos", "private-query"):
-                self.assertNotIn(private, logs.getvalue())
-
-    def test_raw_pdf_and_multipart(self):
-        pdf = b"%PDF-1.7 test"
-        self.assertEqual(ni.pdf_from_request("application/pdf", pdf)[0], pdf)
-        body = (b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"oct.pdf\"\r\n"
-                b"Content-Type: application/pdf\r\n\r\n" + pdf + b"\r\n--b--\r\n")
-        self.assertEqual(ni.pdf_from_request("multipart/form-data; boundary=b", body), (pdf, "oct.pdf"))
-
-    def test_rejects_non_pdf(self):
-        with self.assertRaises(ni.StatementError):
-            ni.pdf_from_request("application/pdf", b"hello")
-
-    def test_rejects_unknown_document(self):
-        with self.assertRaises(ni.StatementError):
-            ni.parse("some other bank")
+    def test_invalid_file_fails_the_run_before_contacting_sure(self):
+        with patch.object(ni.urllib.request, "urlopen") as http:
+            with self.assertRaises(ni.StatementError):
+                ni.main(b"not a PDF")
+            http.assert_not_called()
 
 
 if __name__ == "__main__":

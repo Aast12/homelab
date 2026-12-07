@@ -49,7 +49,7 @@ domain with a route to Blocky.
    grep '^PUBLISH_NETBIRD_DNS=' core/.env | tail -1
    domain=$(sed -n 's/^DOMAIN=//p' core/.env | tail -1)
    pi=$(sed -n 's/^PI_IP=//p' core/.env | tail -1)
-   dig @"$pi" "nubank.$domain" A +short
+   dig @"$pi" "sure.$domain" A +short
    ```
 
    Expect `PUBLISH_NETBIRD_DNS=false` and the Pi's LAN address. The setting takes effect
@@ -59,12 +59,12 @@ domain with a route to Blocky.
    NetBird address and the wildcard CNAME pointing to the lab apex. Delete the wildcard
    first, then the apex A. Leave all certificate-validation TXT records in place.
 3. Use an authoritative nameserver from the zone's DNS page. Check the public replies
-   for the dashboard, the importer and a new subdomain, then compare with Blocky:
+   for the dashboard, Sure and a new subdomain, then compare with Blocky:
 
    ```bash
    read -rp 'Authoritative nameserver: ' ns
    probe="wifi-check-$(date +%s).$domain"
-   for name in "$domain" "nubank.$domain" "$probe"; do
+   for name in "$domain" "sure.$domain" "$probe"; do
      for type in A AAAA TYPE65; do
        dig @"$ns" "$name" "$type" +norecurse +noall +comments +answer
      done
@@ -76,7 +76,7 @@ domain with a route to Blocky.
    `NXDOMAIN`; the apex may return an empty answer if another record exists there.
    If a public address, alias or HTTPS target remains, inspect its owner before proceeding.
    Blocky should return the Pi's LAN address for all three. Allow the old public TTL to expire. On home Wi-Fi with Private Relay on and VPN off, open the dashboard and
-   `https://nubank.<domain>/healthz` (expected `ok`).
+   `https://sure.<domain>/` (the Sure sign-in page or your dashboard).
 4. To roll back, restore the saved A and then the wildcard CNAME in Cloudflare with their
    original settings. Restore the previous `PUBLISH_NETBIRD_DNS` setting in `core/.env`.
    Repeat the authoritative checks and confirm the public answers lead to the saved address.
@@ -130,13 +130,34 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/infra/dashboard-reader` | The [dashboard](#the-dashboard)'s read-only account | `dashboard` | no |
 | `k8s/apps/jellyfin` | Jellyfin | `media` | no |
 | `k8s/apps/audiobookshelf` | Audiobookshelf | `media` | no |
-| `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, and the Job that wires them | `media` | one login, API keys, Proton VPN key |
-| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with nightly database dumps | `finance` | app secrets |
-| `k8s/apps/nubank-import` | Imports Nubank statement PDFs into Sure | `finance` | Sure API key, upload token |
+| `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, configured by Windmill | `media` | one login, API keys, Proton VPN key |
+| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with [nightly backups of its database and uploaded files](k8s/apps/sure/README.md) | `finance` | app secrets |
+| `k8s/apps/windmill` | Shared workflow server, workers and PostgreSQL job queue | `windmill` | PostgreSQL credentials |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
 | `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/infisical` | [Infisical secrets manager](#infisical-secrets-manager) | `infisical` | app keys and passwords for Postgres and Redis |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
+
+### The media apps
+
+The Windmill media script sets the shared login and connects the apps: download clients and
+library folders in Sonarr, Radarr and Lidarr; Prowlarr to all three and to FlareSolverr; Bazarr to
+Sonarr and Radarr; Jellyfin's libraries; Jellyseerr to Jellyfin, Sonarr and Radarr. It changes only what differs.
+
+1. Make the VPN key. In your Proton account, open Downloads → WireGuard configuration, pick
+   GNU/Linux, turn on **NAT-PMP (Port Forwarding)**, choose a server marked P2P, and create it.
+   Copy the `PrivateKey` value; Proton shows it only once.
+2. Fill in `k8s/apps/arr/secrets.env` from its example: the login, five API keys (the example
+   has the command that makes them) and the VPN key. Subtitle and Usenet accounts are optional.
+3. Deploy Jellyfin too, since Jellyseerr signs in through it:
+   `k8s/lab.sh apply jellyfin arr`. Run the [Windmill media setup](windmill/README.md#configure-the-media-apps) after deployment.
+
+What stays in the apps' own screens: indexers in Prowlarr (Indexers → Add; it pushes them to
+the others), quality profiles, and anything you want beyond the defaults.
+
+To change the login, edit `secrets.env` and run `k8s/lab.sh apply arr` again: the apps restart
+with the new login. Refresh the Windmill media settings and run the setup script again. A password changed inside an app is
+put back on the next run.
 
 ## The dashboard
 
@@ -268,58 +289,11 @@ before explicitly removing that marker. `rollback` does not recover deploy or ba
 Cross-node transfer/routing cutover and sustained load have not been verified. This privacy
 revision has not been deployed.
 
-## Import Nubank statements
+## Bank jobs in Windmill
 
-Send a statement PDF from the Nubank app and its transactions and balance land in Sure. It reads
-both the Cuenta Nu (debit) and the credit card statements. Sending the same PDF again changes
-nothing, and a PDF whose numbers don't match its own summary is refused.
+The shared Windmill instance runs scripts from [the workspace](windmill). The Nubank job reads Mexican debit and credit statement PDFs, validates their totals and imports the original PDF, transactions and closing balance into Sure. It uses stable transaction IDs for repeat submissions.
 
-1. In Sure, create two accounts named exactly **Nu Débito** (a cash account) and **Nu Crédito**
-   (a credit card), and an API key with read and write access (Settings → API key).
-2. Fill in `k8s/apps/nubank-import/secrets.env` and run `k8s/lab.sh apply nubank-import`.
-3. On the iPhone, make a Shortcut named **Enviar a Sure**:
-   - Shortcut details: turn on **Show in Share Sheet**, receiving **PDFs**.
-   - **Get Contents of URL**: `https://nubank.lab.alamst.me/import`, method **POST**, header
-     `X-Token` set to the `UPLOAD_TOKEN`, request body **File**: *Shortcut Input*.
-   - **Show Result**: *Contents of URL*.
-
-Then, in the Nubank app, open a statement, tap Share and choose **Enviar a Sure**. The phone needs
-NetBird on when you're away from home. Without the Shortcut, upload the PDF at
-`https://nubank.lab.alamst.me`.
-
-The debit account in Sure holds the whole statement balance (account, cajitas and secured-credit
-cajita); moves between the account and the cajitas are left out. Credit card MSI purchases
-appear as one charge per instalment, and the card's balance includes what's still pending.
-
-Each PDF is also filed in the account's **Statements** tab in Sure, named with its account and
-period. Sure reads what it can from it first; the import then fills in or corrects the period and
-balances from the statement's checked totals, and its result lists what Sure read and what was
-corrected. The credit card's opening balance stays blank: the statement's "Adeudo del periodo
-anterior" leaves out pending MSI. Filing uses the statement API in
-[the homelab's Sure image](#the-sure-image).
-
-### The media apps
-
-Every media app gets the same login, and the setup Job connects them: download clients and
-library folders in Sonarr, Radarr and Lidarr; Prowlarr to all three and to FlareSolverr; Bazarr to
-Sonarr and Radarr; Jellyfin's libraries; Jellyseerr to Jellyfin, Sonarr and Radarr. It runs on
-every `lab.sh apply arr` and changes only what differs.
-
-1. Make the VPN key. In your Proton account, open Downloads → WireGuard configuration, pick
-   GNU/Linux, turn on **NAT-PMP (Port Forwarding)**, choose a server marked P2P, and create it.
-   Copy the `PrivateKey` value; Proton shows it only once.
-2. Fill in `k8s/apps/arr/secrets.env` from its example: the login, five API keys (the example
-   has the command that makes them) and the VPN key. Subtitle and Usenet accounts are optional.
-3. Deploy Jellyfin too, since Jellyseerr signs in through it:
-   `k8s/lab.sh apply jellyfin arr`. Follow the setup with
-   `kubectl -n media logs -f job/media-setup`; it ends with `done: N change(s)`.
-
-What stays in the apps' own screens: indexers in Prowlarr (Indexers → Add; it pushes them to
-the others), quality profiles, and anything you want beyond the defaults.
-
-To change the login, edit `secrets.env` and run `k8s/lab.sh apply arr` again: the apps restart
-with it and the Job updates every app, Jellyfin included. A password changed inside an app is
-put back on the next run.
+[Install Windmill](k8s/apps/windmill/README.md), then [publish and run the bank script](windmill/README.md). The same workspace supports additional scripts, schedules and webhooks.
 
 ## Sync American Express
 
@@ -363,7 +337,7 @@ under the tag in `images/sure/TAG`. A published tag is never overwritten.
 To move to a newer Sure:
 
 1. Change `FROM` in `images/sure/Dockerfile`, bump `images/sure/TAG`, and set the same tag in
-   `k8s/apps/sure/40-app.yaml` (both deployments).
+   `k8s/apps/sure/kustomization.yaml` (web, worker and backup).
 2. Merge, and wait for the **Sure image** workflow on `main` to finish.
 3. Run `k8s/lab.sh apply sure`.
 
@@ -375,7 +349,7 @@ To move to a newer Sure:
 | Pi, `$DATA_DIR/homeassistant` | Home Assistant's database |
 | Pi, `core/homeassistant`, `core/glance` | Home Assistant and Glance settings, in the repo |
 | Media nodes, `/data` | The media library in `/data/media`, downloads in `/data/torrents` and `/data/usenet`; the same paths inside every media app |
-| Cluster volume `nubank-statements` | Every Nubank statement uploaded, imported or refused, with the result of each attempt |
+| Windmill PostgreSQL volume | Workspaces, encrypted variables, script versions, queued inputs and run history |
 | Syncfy, outside the homelab | The Amex login and password, and the card's balance and transactions |
 | Cluster volumes | Each app's settings. `kubectl get pv` lists them; k3s keeps them under `/var/lib/rancher/k3s/storage` on the node that runs the app |
 
@@ -411,29 +385,28 @@ To move to a newer Sure:
       its gateway
   - A workload with neither the annotation nor `none` shows under "Not tracked", so a missed one
     is visible. The exception is k3s's own components in `kube-system`: the k3s row covers them.
+
 ## Add a media node
 
 Run `k8s/lab.sh node agent --media <user@node>`. A pod only sees the disk of the node it runs on,
 so the new node needs the same library at `/data`, from a shared disk or a NAS mounted
 there.
 
-## Moving from the old Compose stack
+## Apply the Blocky management-port change
 
-Copy the old stack's `media/` folder to this machine, deploy the arr stack, then load each app's
-old settings into its new volume:
+On the Pi, verify the deployment revision is in `origin/main` and use its clean checkout. Supply the existing private `core/.env` and the running Compose project name. This recreates Blocky and briefly interrupts DNS.
 
 ```bash
-k8s/lab.sh import-arr <path to old media folder>
+set -euo pipefail
+git fetch origin main
+git merge-base --is-ancestor HEAD origin/main
+test -z "$(git status --porcelain)"
+cd core
+read -rp 'Absolute path to existing core/.env: ' envfile
+project=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' blocky)
+docker compose --project-name "$project" --env-file "$envfile" up -d --no-deps blocky
+docker port blocky 4000/tcp | grep -Fx '127.0.0.1:4000'
+curl -fsS --retry 12 --retry-connrefused http://127.0.0.1:4000/api/blocking/status
 ```
 
-The settings still point at the old fixed container addresses. Change them in each app (download
-clients in Sonarr, Radarr and Lidarr; apps and the FlareSolverr proxy in Prowlarr; Sonarr and
-Radarr in Bazarr; Jellyfin, Sonarr and Radarr in Jellyseerr):
-
-| Old address | New address |
-|---|---|
-| `172.39.0.2:8080` (qBittorrent) | `downloads:8080` |
-| `172.39.0.2:6789` (nzbget) | `downloads:6789` |
-| `172.39.0.3:8989`, `.4:7878`, `.5:8686`, `.6:6767`, `.7:9696` | `sonarr:80`, `radarr:80`, `lidarr:80`, `bazarr:80`, `prowlarr:80` |
-| `172.39.0.9:8191` (FlareSolverr) | `flaresolverr:8191` |
-| Jellyfin, port 8096 | `jellyfin:80` |
+From a LAN device, query a lab hostname with the Pi as its DNS server and verify TCP port 4000 on the Pi refuses connections. If DNS fails, reapply only Blocky from the previous clean merged revision with the same project and env file. A successful server bootstrap now writes a private, validated `k8s/kubeconfig`. Retry the original `k8s/lab.sh node server <ssh-target>` if its first fetch failed.

@@ -11,16 +11,13 @@
 #       Apply namespaces, infrastructure and the apps in k8s/apps (all of them,
 #       or the ones named). Anything whose secrets.env is missing or incomplete
 #       is skipped; --strict stops instead, before applying anything.
-#   lab.sh import-arr <folder>
-#       Copy the old Compose stack's app settings (its media/ folder) into the
-#       arr stack's volumes.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 media_label=lab.alamst.me/media
 
 die() { echo "lab.sh: $*" >&2; exit 1; }
-usage() { sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
 load_env() {
   [[ -f $here/cluster.env ]] || die "no k8s/cluster.env: copy k8s/cluster.env.example and fill it in"
@@ -63,10 +60,17 @@ cmd_node() {
   [[ $type == server ]] && post=" && sudo install -m 600 -o \$(id -un) /etc/rancher/k3s/k3s.yaml ~/.k3s-kubeconfig"
   ssh -t "$target" "${check}${prep}curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION='$K3S_VERSION' K3S_TOKEN='$K3S_TOKEN' sh -s - ${args[*]}${post}"
 
-  if [[ $type == server && ! -f $here/kubeconfig ]]; then
-    ssh "$target" 'cat ~/.k3s-kubeconfig' \
-      | sed "s#https://127.0.0.1:6443#https://$K3S_SERVER:6443#" > "$here/kubeconfig"
-    chmod 600 "$here/kubeconfig"
+  if [[ $type == server && ! -s $here/kubeconfig ]]; then
+    (
+      umask 077
+      tmp=$(mktemp "$here/.kubeconfig.XXXXXXXX")
+      trap 'rm -f "$tmp"' EXIT
+      ssh "$target" 'cat ~/.k3s-kubeconfig' |
+        sed "s#https://127.0.0.1:6443#https://$K3S_SERVER:6443#" > "$tmp"
+      fetched=$(kubectl --kubeconfig="$tmp" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+      [[ "$fetched" == "https://$K3S_SERVER:6443" ]] || die "downloaded kubeconfig has no matching cluster"
+      mv "$tmp" "$here/kubeconfig"
+    )
     echo "Saved k8s/kubeconfig. Use it with: export KUBECONFIG=$here/kubeconfig"
   fi
 
@@ -99,6 +103,9 @@ subst_vars() { grep -oE '^[A-Z0-9_]+=' "$here/cluster.env" | grep -v K3S_TOKEN |
 
 apply_dir() {
   local dir=$1 out tries=0
+  if [[ $dir == "$here/apps/sure" && ${SURE_BACKUP_SEPARATE_VOLUME:-false} == true ]]; then
+    dir="$here/overlays/sure-offnode"
+  fi
   # A Job can't be changed in place, so Jobs labelled run-on-apply are deleted
   # and created again: they run on every apply, and a finished one stays (with
   # its log) until the next.
@@ -148,59 +155,8 @@ cmd_apply() {
   fi
 }
 
-# ---------------------------------------------------------------- import-arr
-cmd_import_arr() {
-  local old=${1:-}
-  [[ -d $old ]] || usage
-  # settings folder in the old stack -> deployment that uses it
-  local -a pairs=(jellyseerr:jellyseerr sonarr:sonarr radarr:radarr lidarr:lidarr
-    bazarr:bazarr prowlarr:prowlarr qbittorrent:downloads nzbget:downloads)
-  local p app deploy found=() deploys=()
-  for p in "${pairs[@]}"; do
-    app=${p%%:*}; deploy=${p#*:}
-    [[ -d $old/$app ]] || { echo "no $old/$app, leaving $app as it is"; continue; }
-    kubectl -n media get pvc "$app-config" >/dev/null 2>&1 || die "no $app-config volume: run 'lab.sh apply arr' first"
-    found+=("$app")
-    [[ " ${deploys[*]} " == *" $deploy "* ]] || deploys+=("$deploy")
-  done
-  ((${#found[@]})) || die "nothing to import from $old"
-
-  for deploy in "${deploys[@]}"; do kubectl -n media scale "deploy/$deploy" --replicas=0; done
-  for deploy in "${deploys[@]}"; do
-    while kubectl -n media get pods -l "app.kubernetes.io/name=$deploy" -o name | grep -q .; do sleep 2; done
-  done
-
-  for app in "${found[@]}"; do
-    echo "importing $app"
-    kubectl -n media apply -f - <<EOF
-apiVersion: v1
-kind: Pod
-metadata: { name: import-$app, namespace: media }
-spec:
-  restartPolicy: Never
-  containers:
-    - name: import
-      image: busybox:1.37
-      command: [sleep, "3600"]
-      volumeMounts: [{ name: config, mountPath: /config }]
-  volumes:
-    - name: config
-      persistentVolumeClaim: { claimName: $app-config }
-EOF
-    kubectl -n media wait --for=condition=Ready "pod/import-$app" --timeout=3m
-    kubectl -n media exec "import-$app" -- sh -c 'rm -rf /config/* /config/.[!.]*' || true
-    COPYFILE_DISABLE=1 tar -C "$old/$app" -cf - . | kubectl -n media exec -i "import-$app" -- tar -xf - -C /config
-    kubectl -n media exec "import-$app" -- chown -R 1000:1000 /config   # PUID/PGID of the apps
-    kubectl -n media delete pod "import-$app"
-  done
-
-  for deploy in "${deploys[@]}"; do kubectl -n media scale "deploy/$deploy" --replicas=1; done
-  echo "Done. Point the apps at each other's new addresses (README, 'Moving from the old Compose stack')."
-}
-
 case ${1:-} in
   node) shift; cmd_node "$@" ;;
   apply) shift; cmd_apply "$@" ;;
-  import-arr) shift; cmd_import_arr "$@" ;;
   *) usage ;;
 esac

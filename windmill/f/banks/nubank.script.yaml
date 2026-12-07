@@ -1,0 +1,20 @@
+summary: Import a Nubank statement into Sure
+description: Validate a statement PDF and import its transactions and closing valuation.
+lock: '!inline f/banks/nubank.script.lock'
+kind: script
+language: python3
+schema:
+  type: object
+  properties:
+    dry_run:
+      type: boolean
+      default: false
+    pdf:
+      type: string
+      contentEncoding: base64
+      default: null
+      format: bytes
+      originalType: bytes
+  required:
+    - pdf
+visible_to_runner_only: true
