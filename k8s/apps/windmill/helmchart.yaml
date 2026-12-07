@@ -8,7 +8,8 @@ spec:
   version: 4.0.355
   targetNamespace: windmill
   set:
-    windmill.databaseUrlSecretName: windmill-secrets
+    windmill.app.extraEnv[0].valueFrom.secretKeyRef.name: windmill-secrets
+    windmill.workerGroups[0].extraEnv[0].valueFrom.secretKeyRef.name: windmill-secrets
   valuesContent: |-
     postgresql: {enabled: false}
     ingress: {enabled: false}
@@ -16,7 +17,11 @@ spec:
     windmill:
       baseDomain: windmill.lab.alamst.me
       baseProtocol: https
-      databaseUrlSecretKey: DATABASE_URL
+      databaseUrl: postgres://windmill@windmill-postgres:5432/windmill?sslmode=disable
+      app:
+        extraEnv:
+          - name: PGPASSWORD
+            valueFrom: {secretKeyRef: {key: POSTGRES_PASSWORD}}
       appReplicas: 1
       extraReplicas: 0
       imagePullPolicy: IfNotPresent
@@ -29,5 +34,7 @@ spec:
           privileged: false
           automountServiceAccountToken: false
           extraEnv:
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {key: POSTGRES_PASSWORD}}
             - {name: BASE_INTERNAL_URL, value: "http://windmill-app:8000"}
           terminationGracePeriodSeconds: 120

@@ -2,51 +2,19 @@
 
 The official Helm chart runs the Community server and worker in namespace `windmill`. PostgreSQL stores scripts, encrypted variables, queued inputs and run history. The database is the platform’s only persistent volume.
 
-1. Start at the repository root in Bash. Select the target Kubernetes context and use the exact merged revision.
+### Deploy Windmill
+
+1. Start in `~/projs/homelab` at the clean revision verified on remote main. For a new database, set `POSTGRES_PASSWORD` in the private file `k8s/apps/windmill/secrets.env`. Generate a password with `openssl rand -hex 32` and save a private backup. For an existing database, keep the current password. You can remove the old `DATABASE_URL` line.
+
+2. Install from the main workspace. On first install, anyone who can reach the HTTPS hostname can use the default login until you replace it. Use this path when you control access during setup.
 
    ```bash
-   set -euo pipefail
-   git fetch origin main
-   read -rp 'Full merged revision: ' rev
-   git merge-base --is-ancestor "$rev" origin/main
-   umask 077
-   checkout=$(mktemp -d "$HOME/windmill-release.XXXXXXXX")/repo
-   git worktree add --detach "$checkout" "$rev"
-   cd "$checkout"
-   test -z "$(git status --porcelain)"
-   kubectl config current-context
+   cd ~/projs/homelab
+   export KUBECONFIG="$PWD/k8s/kubeconfig"
+   k8s/lab.sh apply --strict windmill && kubectl apply -f k8s/apps/windmill/ui-ingress.yaml
    ```
 
-2. For an existing Windmill database, restore its saved `k8s/apps/windmill/secrets.env` and proceed to step 3. For a first install, generate and privately save the database credentials.
-
-   ```bash
-   test ! -e k8s/apps/windmill/secrets.env
-   claim=$(kubectl -n windmill get pvc data-windmill-postgres-0 --ignore-not-found -o name)
-   test -z "$claim"
-   password=$(openssl rand -hex 32)
-   printf 'POSTGRES_PASSWORD=%s\nDATABASE_URL=postgres://windmill:%s@windmill-postgres:5432/windmill?sslmode=disable\n' \
-     "$password" "$password" > k8s/apps/windmill/secrets.env
-   unset password
-   ```
-
-3. Apply Windmill and connect to the UI on localhost.
-
-   ```bash
-   kubectl apply -k k8s/apps/windmill
-   kubectl -n windmill rollout status sts/windmill-postgres --timeout=5m
-   kubectl -n windmill wait --for=create deploy/windmill-app --timeout=10m
-   kubectl -n windmill rollout status deploy/windmill-app --timeout=10m
-   kubectl -n windmill rollout status deploy/windmill-workers-default --timeout=10m
-   kubectl -n windmill port-forward svc/windmill-app 18080:8000
-   ```
-
-4. Open `http://localhost:18080`. On a fresh instance, sign in as `admin@windmill.dev` with `changeme`, change the administrator password, and create a workspace named **Homelab** with ID `homelab`. Keep the port-forward open. In a second terminal in the clean checkout, expose and verify the shared UI and API:
-
-   ```bash
-   kubectl apply -f k8s/apps/windmill/ui-ingress.yaml
-   host=$(kubectl -n windmill get ingress windmill -o jsonpath='{.spec.rules[0].host}')
-   curl -fsS --retry 8 "https://$host/api/version"
-   ```
+3. Open [the dashboard](https://windmill.lab.alamst.me). On first login, use `admin@windmill.dev` / `changeme`, replace the default admin credentials, and create the **Homelab** workspace with ID `homelab`. On an existing installation, sign in as usual. Open the workspace to verify the deployment. If startup fails, keep the database volume and the saved password and reapply after correcting the configuration.
 
 For the first script and Shortcut setup, see [the workspace guide](../../../windmill/README.md).
 
@@ -74,4 +42,4 @@ kubectl --context "$recovery_context" -n windmill exec "$recovery_pod" -- \
   psql -X -U windmill -d windmill -c 'SELECT id FROM workspace' -c 'SELECT DISTINCT path FROM script'
 ```
 
-For an actual recovery, keep the workers stopped until you have checked pending imports against Sure. Point the platform’s database secret at the verified replacement, then reapply the platform and verify its API as in steps 3–4.
+For an actual recovery, keep the workers stopped until you have checked pending imports against Sure. Point the platform’s database secret at the verified replacement, then reapply the platform and verify its API over HTTPS.
