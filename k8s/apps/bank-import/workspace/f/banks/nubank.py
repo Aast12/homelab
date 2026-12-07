@@ -482,7 +482,9 @@ def main(digest: str, filename_b64: str = "", dry_run: bool = False) -> dict:
             record["statement"] = {"kind": st.kind, "account": st.account_ref,
                                    "period": [str(st.period_start), str(st.period_end)],
                                    "balance": str(st.balance), "movements": len(st.transactions)}
+        job = str(uuid.UUID(os.environ["WM_JOB_ID"]))
         record.setdefault("attempts", []).append({
+            "job_id": job,
             "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "status": status, "message": message.strip()})
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
@@ -494,6 +496,14 @@ def main(digest: str, filename_b64: str = "", dry_run: bool = False) -> dict:
                 os.replace(tmp.name, metadata)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
+        index = folder / ".receipts"
+        index.mkdir(exist_ok=True)
+        link = index / job
+        try:
+            link.symlink_to(Path("..") / metadata.name)
+        except FileExistsError:
+            if link.resolve() != metadata.resolve():
+                raise RuntimeError("Receipt points to a different statement")
     if status == 502:
         raise RuntimeError("Import did not finish. See the private statement archive for details.")
     return {"status": status, "message": message}

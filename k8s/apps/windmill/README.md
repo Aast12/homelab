@@ -25,17 +25,22 @@ The upload service accepts the existing Shortcut’s token and raw PDF or multip
 2. On the first installation, generate the database secret once. For subsequent installs or recovery, restore the existing private `secrets.env` instead. Save it in your password manager. The archive PVC keeps its original name and data.
 
    ```bash
+   # First installation only. Skip this entire block when restoring saved credentials.
    test ! -e k8s/apps/windmill/secrets.env || exit 1
-   if kubectl -n finance get pvc data-windmill-postgres-0 >/dev/null 2>&1; then
-     echo "Existing database: restore its saved secrets.env and skip password generation"; exit 1
-   fi
+   pvc=$(kubectl -n finance get pvc data-windmill-postgres-0 --ignore-not-found -o name) || exit 1
+   test -z "$pvc" || { echo "Restore the existing database credentials"; exit 1; }
    dbpass=$(openssl rand -hex 32)
    printf 'POSTGRES_PASSWORD=%s\nDATABASE_URL=postgres://windmill:%s@windmill-postgres:5432/windmill?sslmode=disable\n' \
      "$dbpass" "$dbpass" > k8s/apps/windmill/secrets.env
    unset dbpass
+   ```
+
+   Once the existing or new credentials are in place, apply the platform:
+
+   ```bash
    kubectl apply -k k8s/apps/windmill
    kubectl -n finance rollout status sts/windmill-postgres --timeout=5m
-   until kubectl -n finance get deploy/windmill-app >/dev/null 2>&1; do sleep 2; done
+   kubectl -n finance wait --for=create deploy/windmill-app --timeout=10m
    kubectl -n finance rollout status deploy/windmill-app --timeout=10m
    kubectl -n finance rollout status deploy/windmill-workers-default --timeout=10m
    kubectl -n finance port-forward svc/windmill-app 18080:8000
@@ -55,7 +60,7 @@ The upload service accepts the existing Shortcut’s token and raw PDF or multip
    set -o pipefail
    umask 077
    read -rsp 'Shared upload token: ' upload; echo
-   run_token=$(curl -fsS -H "Authorization: Bearer $WM_TOKEN" -H 'Content-Type: application/json' \
+   run_token=$(printf 'Authorization: Bearer %s\n' "$WM_TOKEN" | curl -fsS -H @- -H 'Content-Type: application/json' \
      -d '{"label":"bank-intake","workspace_id":"banks","scopes":["jobs:run:scripts:f/banks/nubank","jobs:read"]}' \
      "$BASE_INTERNAL_URL/api/users/tokens/create") || exit 1
    test -n "$upload" && test -n "$run_token" || exit 1
@@ -72,7 +77,7 @@ The upload service accepts the existing Shortcut’s token and raw PDF or multip
    ```bash
    read -rsp 'Shared upload token: ' upload; echo
    curl -fsS http://localhost:18081/healthz
-   curl -si -H "X-Token: $upload" --data-binary 'synthetic validation check' http://localhost:18081/import
+   printf 'X-Token: %s\n' "$upload" | curl -si -H @- --data-binary 'synthetic validation check' http://localhost:18081/import
    unset upload
    ```
 
@@ -87,19 +92,40 @@ backup=$(mktemp -d "$HOME/bank-backup.XXXXXXXX")
 kubectl -n finance get ingress nubank-import -o json |
   jq 'del(.status,.metadata.managedFields,.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.generation)' > "$backup/ingress.json"
 kubectl -n finance patch svc nubank-import -p '{"spec":{"selector":{"cutover":"paused"}}}'
+for attempt in {1..30}; do
+  n=$(kubectl -n finance get endpointslice -l kubernetes.io/service-name=nubank-import -o json | jq '[.items[].endpoints[]?] | length')
+  test "$n" = 0 && break
+  sleep 1
+done
+test "$n" = 0 || { echo "Old service still has endpoints"; exit 1; }
 kubectl -n finance exec -i deploy/nubank-import -- python - <<'PY'
 from pathlib import Path
 import sqlite3, time
+# Wait for any already accepted HTTP handler, including a disconnected client.
+# The two supported old servers run one or two permanent Python threads.
+source = Path("/app/nubank_import.py").read_text()
+if "threading.Thread(target=server.serve_forever" in source:
+    idle = 2
+elif 'ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()' in source:
+    idle = 1
+else:
+    raise SystemExit("Unknown legacy server; verify its active requests before continuing")
+deadline = time.monotonic() + 600
+def wait_for_drain():
+    if time.monotonic() >= deadline:
+        raise SystemExit("Drain timed out. Keep the old pod and inspect its running imports.")
+    time.sleep(1)
+while len(list(Path("/proc/1/task").iterdir())) > idle:
+    wait_for_drain()
 p = Path("/statements/jobs.sqlite")
 if p.exists():
     with sqlite3.connect(f"{p.as_uri()}?mode=ro", uri=True) as db:
         while db.execute("select count(*) from jobs where status=202").fetchone()[0]:
-            time.sleep(2)
+            wait_for_drain()
 PY
-# Continue only after the drain exits successfully and all clients have finished sending.
+# Continue only after the drain exits successfully and clients have received terminal responses or receipts.
 kubectl -n finance exec deploy/nubank-import -- tar -C /statements -czf - . > "$backup/archive.tgz" &&
   tar -tzf "$backup/archive.tgz" >/dev/null || exit 1
-kubectl -n finance scale deploy/nubank-import --replicas=0
 ```
 
 For both upgrades and fresh installs, publish the route, verify HTTPS at the existing hostname and use the original Shortcut for the next new statement. Check its run in Windmill and match the statement, closing balance and transaction IDs in Sure. Keep the backup and old receipt database. A new worker must never replay the legacy queue.
@@ -107,7 +133,11 @@ For both upgrades and fresh installs, publish the route, verify HTTPS at the exi
 ```bash
 kubectl apply -f k8s/apps/bank-import/legacy-ingress.yaml
 host=$(kubectl -n finance get ingress nubank-import -o jsonpath='{.spec.rules[0].host}')
-curl -fsS "https://$host/healthz"
+curl -fsS "https://$host/healthz" || exit 1
+# On an upgrade, retire the drained worker only after the new route answers.
+if kubectl -n finance get deploy/nubank-import >/dev/null 2>&1; then
+  kubectl -n finance scale deploy/nubank-import --replicas=0
+fi
 ```
 
 ## Recovery
@@ -117,7 +147,9 @@ Before switching, removing the pause restores intake on a running old service:
 After switching, pause submissions, scale `bank-import` to zero, and let every queued or running bank job finish in **Banks → Runs**. If a job cannot finish, inspect its receipt and Sure before retrying anything. To revert an upgrade, start at the merged checkout and use the previous merged importer on the same archive:
 
 ```bash
-prior=$(git rev-parse HEAD^1)
+removed=$(git log -1 --format=%H --diff-filter=D HEAD -- k8s/apps/nubank-import/kustomization.yaml)
+test -n "$removed" || exit 1
+prior=$(git rev-parse "$removed^1")
 git fetch origin main
 git merge-base --is-ancestor "$prior" origin/main || exit 1
 git worktree add --detach "$backup/previous" "$prior"
@@ -138,4 +170,4 @@ Keep Windmill and both PVCs for receipts and recovery. For disaster recovery, re
 
 ## Add a bank job
 
-Publish a script under `f/banks/<bank>` in the same workspace. Jobs started in Windmill can define their own inputs and schedules. To accept PDFs from the shared uploader, accept `digest`, `filename_b64` and `dry_run`. Read and verify the SHA-256 of `/statements/<first 16 hex characters>.pdf` (or `.bin` for rejected inputs). Return `{"status":200,"message":"…"}` on completion or 422 for a rejected input. Add the bank slug to `BANK_SCRIPTS` in the intake deployment and grant its exact script-run scope when issuing the replacement service token. Submit to `POST /import/<bank>`. The original `POST /import` continues to select Nubank.
+Publish a script under `f/banks/<bank>` in the same workspace. Jobs started in Windmill can define their own inputs and schedules. To accept PDFs from the shared uploader, accept `digest`, `filename_b64` and `dry_run`. Read and verify the SHA-256 of `/statements/<first 16 hex characters>.pdf` (or `.bin` for rejected inputs). For long-lived receipt lookup, record the Windmill job UUID in the archive attempt and link `.receipts/<uuid>` to its metadata as the Nubank script does. Return `{"status":200,"message":"…"}` on completion or 422 for a rejected input. Add the bank slug to `BANK_SCRIPTS` in the intake deployment and grant its exact script-run scope when issuing the replacement service token. Submit to `POST /import/<bank>`. The original `POST /import` continues to select Nubank.

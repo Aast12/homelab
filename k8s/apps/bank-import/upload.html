@@ -10,10 +10,14 @@ pre{white-space:pre-wrap;background:#f3f3f3;padding:12px;border-radius:8px}
 <script>
 const t = document.getElementById('t');
 try { t.value = localStorage.getItem('token') || ''; } catch (e) {}
-const job = location.hash.slice(1);
-if (/^(?:[0-9a-f]{32}|[0-9a-f-]{36})$/.test(job)) document.getElementById('submit').textContent = 'Consultar resultado';
+const receiptPattern = /^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+if (receiptPattern.test(location.hash.slice(1))) document.getElementById('submit').textContent = 'Consultar resultado';
 async function show(r) {
   const url = r.headers.get('Location');
+  if (r.status === 202 && url) {
+    const job = url.split('/').pop();
+    if (receiptPattern.test(job)) history.replaceState(null, '', '#' + job);
+  }
   while (r.status === 202 && url) {
     document.getElementById('out').textContent = 'Recibido. Importando…';
     await new Promise(resolve => setTimeout(resolve, 1500));
@@ -24,7 +28,8 @@ async function show(r) {
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const out = document.getElementById('out'), file = document.getElementById('p').files[0];
-  if (!file && /^(?:[0-9a-f]{32}|[0-9a-f-]{36})$/.test(job)) return show(await fetch('jobs/' + job, {headers: {'X-Token': t.value}}));
+  const job = location.hash.slice(1);
+  if (!file && receiptPattern.test(job)) return show(await fetch('jobs/' + job, {headers: {'X-Token': t.value}}));
   if (!file) { out.textContent = 'Elige un PDF.'; return; }
   try { localStorage.setItem('token', t.value); } catch (e) {}
   out.textContent = 'Importando…';

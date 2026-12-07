@@ -42,6 +42,11 @@ def archive(body, content_type, filename, folder):
         except FileExistsError:
             if path.read_bytes() != body:
                 raise OSError("archive checksum collision")
+    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
     return {"digest": digest, "filename_b64": base64.b64encode(
         (filename or "estado-de-cuenta.pdf").encode()).decode()}
 
@@ -78,6 +83,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send(202, f"Recibido. Consulta el resultado con tu token: {os.environ['UPLOAD_URL']}/#{job}",
                   location=f"/jobs/{job}")
 
+    def archived_receipt(self, job):
+        # Windmill expires completed runs. This link points to the original archive record.
+        index = Path(os.environ["STATEMENTS_DIR"]) / ".receipts" / job
+        try:
+            record = json.loads(index.read_text())
+        except FileNotFoundError:
+            return self.send(404, "Receipt not found")
+        for attempt in reversed(record["attempts"]):
+            if attempt.get("job_id") == job:
+                return self.send(attempt["status"], attempt["message"])
+        return self.send(404, "Receipt not found")
+
     def receipt(self, job, wait=0):
         if len(job) == 32:  # Receipts issued before the Windmill cutover.
             db = Path(os.environ["STATEMENTS_DIR"]) / "jobs.sqlite"
@@ -93,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
                 run = json.loads(windmill("/jobs_u/get/" + job))
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
-                    return self.send(404, "Receipt not found")
+                    return self.archived_receipt(job)
                 return self.pending(job) if wait else self.send(503, "Windmill unavailable")
             except (OSError, ValueError):
                 return self.pending(job) if wait else self.send(503, "Windmill unavailable")

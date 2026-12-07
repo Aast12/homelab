@@ -71,6 +71,20 @@ class BankUpload(unittest.TestCase):
                 self.assertEqual(r.status, 404)
                 self.assertNotIn(b"private", r.read())
 
+    def test_expired_run_returns_only_its_own_archived_attempt(self):
+        job = str(intake.uuid.uuid4())
+        index = self.folder / ".receipts"
+        index.mkdir()
+        metadata = self.folder / "fixture.json"
+        metadata.write_text(json.dumps({"attempts": [
+            {"job_id": job, "status": 422, "message": "rejected"},
+            {"job_id": "other", "status": 200, "message": "other result"}]}))
+        (index / job).symlink_to(metadata)
+        error = urllib.error.HTTPError("fixture", 404, "expired", {}, None)
+        with patch.object(intake, "windmill", side_effect=error):
+            with self.request("/jobs/" + job) as r:
+                self.assertEqual((r.status, r.read()), (422, b"rejected"))
+
     def test_duplicate_uploads_publish_only_complete_bytes(self):
         pdf = b"%PDF" + bytes(range(256)) * 4096
         with ThreadPoolExecutor(4) as pool:
