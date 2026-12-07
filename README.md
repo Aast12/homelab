@@ -132,7 +132,8 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/apps/audiobookshelf` | Audiobookshelf | `media` | no |
 | `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, and the Job that wires them | `media` | one login, API keys, Proton VPN key |
 | `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with nightly database dumps | `finance` | app secrets |
-| `k8s/apps/nubank-import` | Imports Nubank statement PDFs into Sure | `finance` | Sure API key, upload token |
+| `k8s/apps/windmill` | Workflow server, PostgreSQL job queue and worker | `finance` | PostgreSQL credentials |
+| `k8s/apps/bank-import` | PDF uploads and bank scripts for Sure | `finance` | Upload and Windmill service tokens |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
 | `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/infisical` | [Infisical secrets manager](#infisical-secrets-manager) | `infisical` | app keys and passwords for Postgres and Redis |
@@ -268,7 +269,11 @@ before explicitly removing that marker. `rollback` does not recover deploy or ba
 Cross-node transfer/routing cutover and sustained load have not been verified. This privacy
 revision has not been deployed.
 
-## Import Nubank statements
+## Bank jobs in Windmill
+
+Install the platform, publish a bank script, and switch the existing upload route using the [Windmill setup and rollback guide](k8s/apps/windmill/README.md). Other bank scripts can use the same workspace, worker and queue.
+
+### Import Nubank statements
 
 Send a statement PDF from the Nubank app and its transactions and balance land in Sure. It reads
 both the Cuenta Nu (debit) and the credit card statements. Sending the same PDF again changes
@@ -276,8 +281,8 @@ nothing, and a PDF whose numbers don't match its own summary is refused.
 
 1. In Sure, create two accounts named exactly **Nu Débito** (a cash account) and **Nu Crédito**
    (a credit card), and an API key with read and write access (Settings → API key).
-2. Fill in `k8s/apps/nubank-import/secrets.env` and run `k8s/lab.sh apply nubank-import`.
-3. On the iPhone, make a Shortcut named **Enviar a Sure**:
+2. Complete the Windmill setup above. Existing Shortcuts keep their URL and upload token.
+3. For a new iPhone Shortcut, make a Shortcut named **Enviar a Sure**:
    - Shortcut details: turn on **Show in Share Sheet**, receiving **PDFs**.
    - **Get Contents of URL**: `https://nubank.lab.alamst.me/import`, method **POST**, header
      `X-Token` set to the `UPLOAD_TOKEN`, request body **File**: *Shortcut Input*.
@@ -375,6 +380,7 @@ To move to a newer Sure:
 | Pi, `$DATA_DIR/homeassistant` | Home Assistant's database |
 | Pi, `core/homeassistant`, `core/glance` | Home Assistant and Glance settings, in the repo |
 | Media nodes, `/data` | The media library in `/data/media`, downloads in `/data/torrents` and `/data/usenet`; the same paths inside every media app |
+| Windmill PostgreSQL volume | Workspaces, variables, script versions, job queue and receipts |
 | Cluster volume `nubank-statements` | Every Nubank statement uploaded, imported or refused, with the result of each attempt |
 | Syncfy, outside the homelab | The Amex login and password, and the card's balance and transactions |
 | Cluster volumes | Each app's settings. `kubectl get pv` lists them; k3s keeps them under `/var/lib/rancher/k3s/storage` on the node that runs the app |

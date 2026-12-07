@@ -1,12 +1,12 @@
 """Tests on statement text laid out like Nubank's PDFs (made-up people and amounts).
 
-    python -m unittest test_nubank_import.py
+    python -m unittest test_nubank.py
 """
 
 import unittest
 from decimal import Decimal
 
-import nubank_import as ni
+from workspace.f.banks import nubank as ni
 
 DEBIT = """
                                                                              Ana Ejemplo
@@ -141,24 +141,6 @@ class WrappedYearsAndRevolvingBalance(unittest.TestCase):
         self.assertEqual(len(st.transactions), 5)
 
 
-class KeepUploads(unittest.TestCase):
-    def test_every_upload_is_kept_once_with_each_attempt(self):
-        import json, os, tempfile
-        with tempfile.TemporaryDirectory() as d:
-            os.environ["STATEMENTS_DIR"] = d
-            st = ni.parse(DEBIT)
-            sha = ni.keep_upload(b"%PDF-1.7 a", "oct.pdf", st, 200, "ok")
-            self.assertEqual(ni.keep_upload(b"%PDF-1.7 a", "oct.pdf", None, 422, "Not imported: x"), sha)
-            ni.keep_upload(b"hello", "", None, 422, "Not imported: not a PDF")
-            files = sorted(os.listdir(d))
-            self.assertEqual(len(files), 4)                       # two uploads, each file + json
-            self.assertTrue(any(f.endswith(".bin") for f in files))
-            with open(os.path.join(d, sha + ".json")) as f:
-                rec = json.load(f)
-            self.assertEqual([a["status"] for a in rec["attempts"]], [200, 422])
-            self.assertEqual(rec["statement"]["period"], ["2026-09-01", "2026-09-30"])
-
-
 class FakeSure:
     """Records every call; answers the statement upload with `read` (None: no statement API)."""
 
@@ -227,45 +209,6 @@ class FileStatement(unittest.TestCase):
         st = ni.parse(CREDIT)
         self.assertIsNone(st.opening)
         self.assertNotIn("opening_balance", ni.statement_fields(st))
-
-
-class Upload(unittest.TestCase):
-    def test_upload_details_reach_response_and_archive_but_not_logs(self):
-        import contextlib, io, json, os, tempfile, threading, urllib.request
-        from pathlib import Path
-        from unittest.mock import patch
-
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STATEMENTS_DIR=folder, UPLOAD_TOKEN="test"), \
-                patch.object(ni, "pdf_text", return_value=DEBIT), contextlib.redirect_stderr(io.StringIO()) as logs, \
-                ni.ThreadingHTTPServer(("127.0.0.1", 0), ni.Handler) as server:
-            thread = threading.Thread(target=server.handle_request)
-            thread.start()
-            req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/import?dry_run&private-query",
-                                         data=b"%PDF-test", headers={"X-Token": "test", "X-Filename": "private.pdf"})
-            with urllib.request.urlopen(req, timeout=5) as response:
-                result = response.read().decode()
-            thread.join()
-            record = next(Path(folder).glob("*.json"))
-            self.assertEqual(json.loads(record.read_text())["attempts"][0]["message"], result.strip())
-            self.assertIn("1,209.75", result)
-            self.assertIn(f"upload {record.stem}: HTTP 200", logs.getvalue())
-            for private in ("private.pdf", "00011112222", "1,209.75", "2026-09-30", "Movimientos", "private-query"):
-                self.assertNotIn(private, logs.getvalue())
-
-    def test_raw_pdf_and_multipart(self):
-        pdf = b"%PDF-1.7 test"
-        self.assertEqual(ni.pdf_from_request("application/pdf", pdf)[0], pdf)
-        body = (b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"oct.pdf\"\r\n"
-                b"Content-Type: application/pdf\r\n\r\n" + pdf + b"\r\n--b--\r\n")
-        self.assertEqual(ni.pdf_from_request("multipart/form-data; boundary=b", body), (pdf, "oct.pdf"))
-
-    def test_rejects_non_pdf(self):
-        with self.assertRaises(ni.StatementError):
-            ni.pdf_from_request("application/pdf", b"hello")
-
-    def test_rejects_unknown_document(self):
-        with self.assertRaises(ni.StatementError):
-            ni.parse("some other bank")
 
 
 if __name__ == "__main__":

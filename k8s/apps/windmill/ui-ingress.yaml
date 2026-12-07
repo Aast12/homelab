@@ -1,0 +1,14 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: windmill, namespace: finance}
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: [windmill.lab.alamst.me]}]
+  rules:
+    - host: windmill.lab.alamst.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: windmill-app, port: {number: 8000}}
