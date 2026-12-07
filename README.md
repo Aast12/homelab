@@ -130,13 +130,34 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/infra/dashboard-reader` | The [dashboard](#the-dashboard)'s read-only account | `dashboard` | no |
 | `k8s/apps/jellyfin` | Jellyfin | `media` | no |
 | `k8s/apps/audiobookshelf` | Audiobookshelf | `media` | no |
-| `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, and the Job that wires them | `media` | one login, API keys, Proton VPN key |
-| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with nightly database dumps | `finance` | app secrets |
+| `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, configured by Windmill | `media` | one login, API keys, Proton VPN key |
+| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with [nightly backups of its database and uploaded files](k8s/apps/sure/README.md) | `finance` | app secrets |
 | `k8s/apps/windmill` | Shared workflow server, workers and PostgreSQL job queue | `windmill` | PostgreSQL credentials |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
 | `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/infisical` | [Infisical secrets manager](#infisical-secrets-manager) | `infisical` | app keys and passwords for Postgres and Redis |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
+
+### The media apps
+
+The Windmill media script sets the shared login and connects the apps: download clients and
+library folders in Sonarr, Radarr and Lidarr; Prowlarr to all three and to FlareSolverr; Bazarr to
+Sonarr and Radarr; Jellyfin's libraries; Jellyseerr to Jellyfin, Sonarr and Radarr. It changes only what differs.
+
+1. Make the VPN key. In your Proton account, open Downloads → WireGuard configuration, pick
+   GNU/Linux, turn on **NAT-PMP (Port Forwarding)**, choose a server marked P2P, and create it.
+   Copy the `PrivateKey` value; Proton shows it only once.
+2. Fill in `k8s/apps/arr/secrets.env` from its example: the login, five API keys (the example
+   has the command that makes them) and the VPN key. Subtitle and Usenet accounts are optional.
+3. Deploy Jellyfin too, since Jellyseerr signs in through it:
+   `k8s/lab.sh apply jellyfin arr`. Run the [Windmill media setup](windmill/README.md#configure-the-media-apps) after deployment.
+
+What stays in the apps' own screens: indexers in Prowlarr (Indexers → Add; it pushes them to
+the others), quality profiles, and anything you want beyond the defaults.
+
+To change the login, edit `secrets.env` and run `k8s/lab.sh apply arr` again: the apps restart
+with the new login. Refresh the Windmill media settings and run the setup script again. A password changed inside an app is
+put back on the next run.
 
 ## The dashboard
 
@@ -274,29 +295,6 @@ The shared Windmill instance runs scripts from [the workspace](windmill). The Nu
 
 [Install Windmill](k8s/apps/windmill/README.md), then [publish and run the bank script](windmill/README.md). The same workspace supports additional scripts, schedules and webhooks.
 
-### The media apps
-
-Every media app gets the same login, and the setup Job connects them: download clients and
-library folders in Sonarr, Radarr and Lidarr; Prowlarr to all three and to FlareSolverr; Bazarr to
-Sonarr and Radarr; Jellyfin's libraries; Jellyseerr to Jellyfin, Sonarr and Radarr. It runs on
-every `lab.sh apply arr` and changes only what differs.
-
-1. Make the VPN key. In your Proton account, open Downloads → WireGuard configuration, pick
-   GNU/Linux, turn on **NAT-PMP (Port Forwarding)**, choose a server marked P2P, and create it.
-   Copy the `PrivateKey` value; Proton shows it only once.
-2. Fill in `k8s/apps/arr/secrets.env` from its example: the login, five API keys (the example
-   has the command that makes them) and the VPN key. Subtitle and Usenet accounts are optional.
-3. Deploy Jellyfin too, since Jellyseerr signs in through it:
-   `k8s/lab.sh apply jellyfin arr`. Follow the setup with
-   `kubectl -n media logs -f job/media-setup`; it ends with `done: N change(s)`.
-
-What stays in the apps' own screens: indexers in Prowlarr (Indexers → Add; it pushes them to
-the others), quality profiles, and anything you want beyond the defaults.
-
-To change the login, edit `secrets.env` and run `k8s/lab.sh apply arr` again: the apps restart
-with it and the Job updates every app, Jellyfin included. A password changed inside an app is
-put back on the next run.
-
 ## Sync American Express
 
 Sure reads the Amex card through its built-in SimpleFIN connection, from a small bridge to
@@ -387,29 +385,28 @@ To move to a newer Sure:
       its gateway
   - A workload with neither the annotation nor `none` shows under "Not tracked", so a missed one
     is visible. The exception is k3s's own components in `kube-system`: the k3s row covers them.
+
 ## Add a media node
 
 Run `k8s/lab.sh node agent --media <user@node>`. A pod only sees the disk of the node it runs on,
 so the new node needs the same library at `/data`, from a shared disk or a NAS mounted
 there.
 
-## Moving from the old Compose stack
+## Apply the Blocky management-port change
 
-Copy the old stack's `media/` folder to this machine, deploy the arr stack, then load each app's
-old settings into its new volume:
+On the Pi, verify the deployment revision is in `origin/main` and use its clean checkout. Supply the existing private `core/.env` and the running Compose project name. This recreates Blocky and briefly interrupts DNS.
 
 ```bash
-k8s/lab.sh import-arr <path to old media folder>
+set -euo pipefail
+git fetch origin main
+git merge-base --is-ancestor HEAD origin/main
+test -z "$(git status --porcelain)"
+cd core
+read -rp 'Absolute path to existing core/.env: ' envfile
+project=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' blocky)
+docker compose --project-name "$project" --env-file "$envfile" up -d --no-deps blocky
+docker port blocky 4000/tcp | grep -Fx '127.0.0.1:4000'
+curl -fsS --retry 12 --retry-connrefused http://127.0.0.1:4000/api/blocking/status
 ```
 
-The settings still point at the old fixed container addresses. Change them in each app (download
-clients in Sonarr, Radarr and Lidarr; apps and the FlareSolverr proxy in Prowlarr; Sonarr and
-Radarr in Bazarr; Jellyfin, Sonarr and Radarr in Jellyseerr):
-
-| Old address | New address |
-|---|---|
-| `172.39.0.2:8080` (qBittorrent) | `downloads:8080` |
-| `172.39.0.2:6789` (nzbget) | `downloads:6789` |
-| `172.39.0.3:8989`, `.4:7878`, `.5:8686`, `.6:6767`, `.7:9696` | `sonarr:80`, `radarr:80`, `lidarr:80`, `bazarr:80`, `prowlarr:80` |
-| `172.39.0.9:8191` (FlareSolverr) | `flaresolverr:8191` |
-| Jellyfin, port 8096 | `jellyfin:80` |
+From a LAN device, query a lab hostname with the Pi as its DNS server and verify TCP port 4000 on the Pi refuses connections. If DNS fails, reapply only Blocky from the previous clean merged revision with the same project and env file. A successful server bootstrap now writes a private, validated `k8s/kubeconfig`. Retry the original `k8s/lab.sh node server <ssh-target>` if its first fetch failed.

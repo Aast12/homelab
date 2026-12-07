@@ -7,7 +7,7 @@ prints in its log, and nzbget's image breaks on passwords with spaces when
 given as environment variables. qBittorrent also gets LocalHostAuth=false,
 so gluetun's port-forwarding command inside the Pod needs no login.
 A file that doesn't exist yet (first start) is left for the app to create;
-the setup Job sets the login through the app's API then. Leaves files alone
+the Windmill media script sets the login through the app's API then. Leaves files alone
 when they already match."""
 import base64
 import hashlib
@@ -25,7 +25,7 @@ def ini_set(path, section, want, label, default=None):
     A missing file is created from `default` if given, else left for the app."""
     if not os.path.exists(path):
         if default is None:
-            print(f"{label}: no config yet; the setup Job sets the login after first start")
+            print(f"{label}: no config yet; the Windmill media script sets the login after first start")
             return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "w").write(default)
@@ -87,7 +87,7 @@ def qbt_hash(stored):
 
 
 # On a first start there is no qBittorrent.conf yet, and without one qBittorrent
-# starts with a random password the setup Job can't know. Write the image's
+# starts with a random password the Windmill media script can't know. Write the image's
 # defaults (accepted legal notice, no UPnP) so the login can go in now; the
 # image only copies its own defaults when the file is missing.
 QBT_DEFAULT = """[LegalNotice]

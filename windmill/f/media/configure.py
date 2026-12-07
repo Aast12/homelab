@@ -1,17 +1,11 @@
-#!/usr/bin/env python3
-"""Sets every media app's login and wires the apps together.
+# requirements:
+# wmill==1.903.1
 
-Run by the media-setup Job after `lab.sh apply arr`. Every step reads the
-current state first and only changes what differs, so it is safe to re-run;
-re-run it after changing secrets.env. Values come from the `arr` Secret
-(secrets.env); addresses default to the cluster's Service names.
+"""Configure the media applications through their in-cluster APIs."""
 
-Python standard library only, so it runs on a plain python image.
-"""
 import base64
 import http.cookiejar
 import json
-import os
 import re
 import sys
 import time
@@ -19,23 +13,25 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-E = os.environ
+import wmill
+
+E = json.loads(wmill.get_variable("f/media/settings"))
 USER = E["ADMIN_USER"]
 PASSWORD = E["ADMIN_PASSWORD"]
 WAIT = int(E.get("WAIT_SECONDS", "900"))
 
 # Addresses as the apps reach each other (and as this job reaches them).
 URL = {
-    "sonarr": E.get("SONARR_URL", "http://sonarr"),
-    "radarr": E.get("RADARR_URL", "http://radarr"),
-    "lidarr": E.get("LIDARR_URL", "http://lidarr"),
-    "prowlarr": E.get("PROWLARR_URL", "http://prowlarr"),
-    "bazarr": E.get("BAZARR_URL", "http://bazarr"),
-    "jellyfin": E.get("JELLYFIN_URL", "http://jellyfin"),
-    "jellyseerr": E.get("JELLYSEERR_URL", "http://jellyseerr"),
-    "flaresolverr": E.get("FLARESOLVERR_URL", "http://flaresolverr:8191"),
-    "qbittorrent": E.get("QBITTORRENT_URL", "http://downloads:8080"),
-    "nzbget": E.get("NZBGET_URL", "http://downloads:6789"),
+    "sonarr": E.get("SONARR_URL", "http://sonarr.media.svc.cluster.local"),
+    "radarr": E.get("RADARR_URL", "http://radarr.media.svc.cluster.local"),
+    "lidarr": E.get("LIDARR_URL", "http://lidarr.media.svc.cluster.local"),
+    "prowlarr": E.get("PROWLARR_URL", "http://prowlarr.media.svc.cluster.local"),
+    "bazarr": E.get("BAZARR_URL", "http://bazarr.media.svc.cluster.local"),
+    "jellyfin": E.get("JELLYFIN_URL", "http://jellyfin.media.svc.cluster.local"),
+    "jellyseerr": E.get("JELLYSEERR_URL", "http://jellyseerr.media.svc.cluster.local"),
+    "flaresolverr": E.get("FLARESOLVERR_URL", "http://flaresolverr.media.svc.cluster.local:8191"),
+    "qbittorrent": E.get("QBITTORRENT_URL", "http://downloads.media.svc.cluster.local:8080"),
+    "nzbget": E.get("NZBGET_URL", "http://downloads.media.svc.cluster.local:6789"),
 }
 KEY = {app: E[f"{app.upper()}_API_KEY"] for app in ("sonarr", "radarr", "lidarr", "prowlarr")}
 
@@ -91,7 +87,7 @@ class Client:
             with self.opener.open(req, timeout=60) as resp:
                 text = resp.read().decode()
         except urllib.error.HTTPError as err:
-            err.msg = f"{method} {path}: {err.read().decode(errors='replace')[:600]}"
+            err.msg = f"{method} {path}: HTTP {err.code}"
             raise
         if raw:
             return text
@@ -422,55 +418,6 @@ def bazarr():
     note("bazarr", f"login, Sonarr, Radarr, subtitles {','.join(langs)} from {', '.join(providers)}", not same)
 
 
-# ----------------------------------------------------------------- key store
-SA = "/var/run/secrets/kubernetes.io/serviceaccount"
-STORE = "jellyfin-api-key"
-
-
-def kube(method, path, body=None):
-    import ssl
-    ctx = ssl.create_default_context(cafile=f"{SA}/ca.crt")
-    token = open(f"{SA}/token").read()
-    req = urllib.request.Request(
-        f"https://kubernetes.default.svc{path}", method=method,
-        data=None if body is None else json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
-        return json.load(r)
-
-
-def stored_jellyfin_key():
-    """The Jellyfin API key this job created, kept so it can reset the
-    admin password when ADMIN_PASSWORD changes."""
-    if E.get("KEY_STORE_FILE"):  # testing outside the cluster
-        f = E["KEY_STORE_FILE"]
-        return open(f).read().strip() if os.path.exists(f) else None
-    ns = open(f"{SA}/namespace").read()
-    try:
-        data = kube("GET", f"/api/v1/namespaces/{ns}/secrets/{STORE}")["data"]
-        return base64.b64decode(data["key"]).decode()
-    except urllib.error.HTTPError as err:
-        if err.code == 404:
-            return None
-        raise
-
-
-def store_jellyfin_key(key):
-    if E.get("KEY_STORE_FILE"):
-        open(E["KEY_STORE_FILE"], "w").write(key)
-        return
-    ns = open(f"{SA}/namespace").read()
-    body = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": STORE},
-            "data": {"key": base64.b64encode(key.encode()).decode()}}
-    try:
-        kube("PUT", f"/api/v1/namespaces/{ns}/secrets/{STORE}", body)
-    except urllib.error.HTTPError as err:
-        if err.code != 404:
-            raise
-        kube("POST", f"/api/v1/namespaces/{ns}/secrets", body)
-
-
-# ----------------------------------------------------------------- Jellyfin
 JF_AUTH = 'MediaBrowser Client="homelab-setup", Device="media-setup", DeviceId="homelab-media-setup", Version="1"'
 
 
@@ -492,7 +439,7 @@ def jellyfin():
         reset = False
     except urllib.error.HTTPError:
         # ADMIN_PASSWORD changed: reset it with the API key kept from before
-        key = stored_jellyfin_key()
+        key = wmill.get_variable("f/media/jellyfin_api_key")
         if not key:
             sys.exit("[jellyfin] admin login failed and no stored API key to reset it with")
         admin = Client(URL["jellyfin"], {"Authorization": JF_AUTH + f', Token="{key}"'})
@@ -519,8 +466,7 @@ def jellyfin():
     if key is None:
         j.post("/Auth/Keys", query={"app": "homelab"})
         key = next(k["AccessToken"] for k in j.get("/Auth/Keys")["Items"] if k["AppName"] == "homelab")
-    if stored_jellyfin_key() != key:
-        store_jellyfin_key(key)
+    wmill.set_variable("f/media/jellyfin_api_key", key, is_secret=True)
     note("jellyfin", "API key for the other apps", False)
     return key
 
@@ -592,8 +538,4 @@ def main():
     prowlarr_wiring()
     bazarr()
     jellyseerr()
-    print(f"done: {changed} change(s)", flush=True)
-
-
-if __name__ == "__main__":
-    main()
+    return f"{changed} change(s)"

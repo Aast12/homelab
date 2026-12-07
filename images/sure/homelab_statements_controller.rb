@@ -49,13 +49,17 @@ class Api::V1::HomelabStatementsController < Api::V1::BaseController
   end
 
   def update
-    if @statement.account && !family.accounts.writable_by(current_resource_owner).exists?(@statement.account_id)
-      raise ActiveRecord::RecordNotFound
+    @statement.with_lock do
+      if @statement.account && !family.accounts.writable_by(current_resource_owner).exists?(@statement.account_id)
+        raise ActiveRecord::RecordNotFound
+      end
+      if params.key?(:expected_account_id) && params[:expected_account_id] != @statement.account_id
+        return render json: { error: "account_changed" }, status: :conflict
+      end
+      @statement.update!(params.require(:statement).permit(
+        :period_start_on, :period_end_on, :opening_balance, :closing_balance, :currency
+      ))
     end
-
-    @statement.update!(params.require(:statement).permit(
-      :period_start_on, :period_end_on, :opening_balance, :closing_balance, :currency
-    ))
     render_statement
   rescue ActiveRecord::RecordInvalid => e
     render_invalid(e, "Statement could not be updated")

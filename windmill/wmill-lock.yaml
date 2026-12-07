@@ -1,3 +1,5 @@
 version: v2
 locks:
-  f/banks/nubank: e02a27ffa3b571a6b8afe2dd216f0ec58485ba341c54643aff78f0ed0bbf9505
+  f/banks/nubank: f2a04c549d22b5a33c1c268ca5a2ffc2e98907e76a2693f76258887a11e5633c
+  f/media/configure: 57a9aae1bb683989fdea66dcd117d6a9d59374f255421c3f82933adb8bb07abb
+  f/ops/sure_backup: 5fe8f16aab7fdb07f7b134a247310259dccb23497db1dedb5e266d353e0d727c

@@ -7,6 +7,7 @@ on:
   push:
     paths:
       - images/sure/**
+      - k8s/apps/sure/40-app.yaml
       - .github/workflows/sure-image.yml
   workflow_dispatch:
 
@@ -19,26 +20,38 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
 
-      - name: Read the tag
+      - name: Validate the deployment images
         id: tag
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homelab-sure"
           ref="$image:$(tr -d '[:space:]' < images/sure/TAG)"
-          if ! grep -q "image: $ref " k8s/apps/sure/40-app.yaml; then
-            echo "::error::k8s/apps/sure/40-app.yaml doesn't run $ref; set it there too"
-            exit 1
-          fi
+          export component
+          for component in web worker; do
+            actual=$(yq -r 'select(.kind == "Deployment" and .metadata.name == ("sure-" + strenv(component))) | .spec.template.spec.containers[] | select(.name == strenv(component)) | .image' k8s/apps/sure/40-app.yaml)
+            if [[ "$actual" != "$ref" ]]; then
+              echo "::error::sure-$component must run $ref"
+              exit 1
+            fi
+          done
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [[ -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]] || ! git diff --quiet "$BEFORE" HEAD -- images/sure; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: docker/login-action@v3.4.0
+        if: steps.tag.outputs.build == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Refuse to overwrite a published tag
-        if: github.ref == 'refs/heads/main'
+        if: steps.tag.outputs.build == 'true' && github.ref == 'refs/heads/main'
         run: |
           if docker buildx imagetools inspect "${{ steps.tag.outputs.ref }}" > /dev/null 2>&1; then
             echo "::error::${{ steps.tag.outputs.ref }} is already published; bump images/sure/TAG"
@@ -46,8 +59,10 @@ jobs:
           fi
 
       - uses: docker/setup-buildx-action@v3.10.0
+        if: steps.tag.outputs.build == 'true'
 
       - uses: docker/build-push-action@v6.15.0
+        if: steps.tag.outputs.build == 'true'
         with:
           context: images/sure
           platforms: linux/amd64

@@ -4,7 +4,13 @@ Scripts live under `f/`. Each deployed script gets an authenticated webhook, a p
 
 ## Publish the Nubank job
 
-1. Complete the [Windmill installation](../k8s/apps/windmill/README.md). Start at the root of the clean merged checkout with the Windmill port-forward active. In the **Homelab** workspace, create the **banks** folder, restrict its access to the people who handle statements, and add a secret variable at `f/banks/sure_api_key` containing the existing Sure read/write API key. Sure needs accounts named **Nu Débito** and **Nu Crédito**.
+1. Complete the [Windmill installation](../k8s/apps/windmill/README.md) and roll out the merged [Sure image and backup](../k8s/apps/sure/README.md). Start at the root of the clean merged checkout with the Windmill port-forward active. In the **Homelab** workspace, create the **banks** folder, restrict its access to the people who handle statements, and add a secret variable at `f/banks/sure_api_key` containing the existing Sure read/write API key. Create two more **secret** variables in the same folder, `f/banks/nubank_debit` and `f/banks/nubank_credit`. Use this JSON object for debit. For credit also include `"primary_holder"` with the full name printed after **Tarjeta titular**.
+
+   ```json
+   {"statement_ref":"<reference on this account’s statement>","sure_account_id":"<this account’s UUID>"}
+   ```
+
+   For debit, copy the full **Cuenta Nu** number, including leading zeroes. For credit, copy the four digits after the masked card number. Open the corresponding account in Sure and copy its UUID from its URL. Verify the pairing against the statement. The script checks the cardholder for credit and the PDF reference before uploading and the returned Sure account before posting transactions.
 
 2. Create an operator token in Windmill user settings. Publish the tracked script, schema and dependency lock:
 
@@ -85,7 +91,7 @@ kubectl -n finance exec deploy/nubank-import -- tar -C /statements -czf - . > "$
 kubectl -n finance exec -i deploy/nubank-import -- tar -C /statements -dzf - < "$backup/archive.tgz"
 ```
 
-If the drain or comparison fails, keep the deployment and volume. Restore the Service with `kubectl -n finance patch svc nubank-import -p '{"spec":{"selector":{"cutover":null}}}'` and inspect the error. Before deleting anything, verify the private backup and confirm the first new statement submitted through Windmill is filed in Sure with the expected transactions and closing balance. Use a new statement once. The saved tarball restores into an empty private directory with `tar -xzf "$backup/archive.tgz" -C "$restore_dir"`. Windmill never reads or replays that archive.
+If the drain or comparison fails, keep the deployment and volume. Restore the Service with `kubectl -n finance patch svc nubank-import -p '{"spec":{"selector":{"cutover":null}}}'` and inspect the error. Before deleting anything, complete the [Sure restore drill](../k8s/apps/sure/README.md#copy-a-bundle-and-check-recovery), verify the private archive and confirm the first new statement submitted through Windmill is filed in Sure with the expected transactions and closing balance. Use a new statement once. The saved tarball restores into an empty private directory with `tar -xzf "$backup/archive.tgz" -C "$restore_dir"`. Windmill never reads or replays that archive.
 
 ```bash
 kubectl -n finance delete --ignore-not-found ingress/nubank-import service/nubank-import deployment/nubank-import
@@ -95,3 +101,70 @@ cat "$backup/retired-config-names"
 while read -r resource; do kubectl -n finance delete --ignore-not-found "$resource"; done < "$backup/retired-config-names"
 kubectl -n finance delete --ignore-not-found pvc/nubank-statements
 ```
+
+## Configure the media apps
+
+The on-demand script sets application logins, connects downloaders and configures libraries. Run it after applying Jellyfin and the media apps, and after changing their settings. The downloader init container still sets credentials on disk before the processes start.
+
+1. From the clean merged checkout, run `k8s/lab.sh apply jellyfin arr`. Connect to Windmill as in the installation guide. In **Homelab**, create the **media** folder and restrict access to administrators. Set the CLI credentials in Bash:
+
+   ```bash
+   set -euo pipefail
+   read -rsp 'Windmill operator token: ' WM_TOKEN; echo
+   export WM_TOKEN WM_WORKSPACE=homelab BASE_INTERNAL_URL=http://localhost:18080
+   wm() { npx --yes windmill-cli@1.903.1 "$@"; }
+   ```
+
+2. Refresh the encrypted settings from the Secret used by the running Sonarr deployment. The filter includes the settings used to configure the apps. The VPN’s private key stays on the downloads pod.
+
+   ```bash
+   (
+     umask 077
+     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+     secret=$(kubectl -n media get deploy sonarr -o json | jq -er '
+       .spec.template.spec.containers[].env[]?.valueFrom.secretKeyRef |
+       select(.key=="SONARR_API_KEY").name')
+     kubectl -n media get secret "$secret" -o json | jq -ce '
+       .data | with_entries(select(.key | test("^(ADMIN_|USENET_|OPENSUBTITLES_|ADDIC7ED_)|^(SONARR_API_KEY|RADARR_API_KEY|LIDARR_API_KEY|PROWLARR_API_KEY|BAZARR_API_KEY|SUBDL_API_KEY|SUBTITLE_LANGUAGES)$")))
+       | map_values(@base64d) | {value:tojson,is_secret:true,description:"Media application settings"}' > "$tmp/settings.variable.json"
+     wm variable push "$tmp/settings.variable.json" f/media/settings --plain-secrets
+   )
+   ```
+
+3. On the **first migration only**, seed the old Jellyfin key if it exists. Skip this step on a fresh installation or once the Windmill variable exists. On fresh installs the script creates the variable as a secret after it obtains the Jellyfin key.
+
+   ```bash
+   (
+     umask 077
+     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+     kubectl -n media get secret jellyfin-api-key --ignore-not-found -o json > "$tmp/old"
+     if test -s "$tmp/old"; then
+       jq -e '{value:(.data.key|@base64d),is_secret:true,description:"Jellyfin management key"}' \
+         "$tmp/old" > "$tmp/key.variable.json"
+       wm variable push "$tmp/key.variable.json" f/media/jellyfin_api_key --plain-secrets
+     fi
+   )
+   ```
+
+4. From the repository root, run the script and check its result. Sign into Jellyfin and open a configured application’s download-client settings. On failure, inspect its Windmill run, refresh the credentials and retry.
+
+   ```bash
+   (cd windmill && wm script push f/media/configure.py && wm script run f/media/configure)
+   ```
+
+5. Once the setup succeeds, retire the old setup Job, its cluster permissions and its saved key. Keep the app Secrets, downloader init ConfigMap and media volumes.
+
+   ```bash
+   kubectl -n media delete --ignore-not-found job/media-setup rolebinding/media-setup \
+     role/media-setup serviceaccount/media-setup secret/jellyfin-api-key
+   kubectl -n media rollout status deploy/downloads
+   kubectl -n media get configmap -o json | jq -r '.items[] |
+     select((.metadata.name|startswith("media-setup-")) and (.data|has("setup.py"))) | .metadata.name' |
+     while read -r cm; do
+       kubectl -n media get pods -o json | jq -e --arg cm "$cm"          '[.items[].spec.volumes[]?.configMap.name] | index($cm)==null' >/dev/null
+       kubectl -n media delete configmap "$cm"
+     done
+   unset WM_TOKEN
+   ```
+
+[Install and verify the nightly Sure backup](../k8s/apps/sure/README.md).

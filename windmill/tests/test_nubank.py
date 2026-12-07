@@ -148,14 +148,11 @@ class FakeSure:
     def __init__(self, read=None, duplicate=False, statement_status=None):
         self.calls, self.read, self.duplicate, self.statement_status = [], read, duplicate, statement_status
 
-    def account_id(self, name):
-        return "acct-" + name
-
     def upload_statement(self, account, filename, pdf):
         self.calls.append(("POST statement", filename))
         if self.read is None or self.statement_status:
             raise RuntimeError(f"statement API HTTP {self.statement_status or 404}")
-        return 201, {"data": {"id": "st1", "read_from": ["pdf_text"], **self.read},
+        return 201, {"data": {"id": "st1", "account": {"id": account}, "read_from": ["pdf_text"], **self.read},
                      "meta": {"duplicate": self.duplicate}}
 
     def call(self, method, path, body=None, **_):
@@ -164,20 +161,20 @@ class FakeSure:
 
 
 class FileStatement(unittest.TestCase):
-    names = {"debit": "Nu Débito", "credit": "Nu Crédito"}
+    target = {"statement_ref": "00011112222", "sure_account_id": "00000000-0000-4000-8000-000000000001"}
 
     def run_import(self, sure):
-        return ni.import_statement(ni.parse(DEBIT), b"%PDF", sure, self.names)
+        return ni.import_statement(ni.parse(DEBIT), b"%PDF", sure, self.target)
 
     def test_sure_reads_first_and_we_correct_what_it_got_wrong_or_left_blank(self):
         sure = FakeSure(read={"period_start_on": None, "period_end_on": None,
                               "opening_balance": "1000.0", "closing_balance": "1209.7"})
         result = self.run_import(sure)
         self.assertEqual(sure.calls[0], ("POST statement", "Nu Débito 2026-09-01 a 2026-09-30.pdf"))
-        self.assertEqual([c[0] for c in sure.calls[1:-1]], ["POST"] * (len(sure.calls) - 2))   # transactions, balance
-        method, path, body = sure.calls[-1]
+        self.assertEqual([c[0] for c in sure.calls[2:]], ["POST"] * (len(sure.calls) - 2))   # transactions, balance
+        method, path, body = sure.calls[1]
         self.assertEqual((method, path), ("PATCH", "/api/v1/account_statements/st1"))
-        self.assertEqual(body, {"statement": {"period_start_on": "2026-09-01", "period_end_on": "2026-09-30",
+        self.assertEqual(body, {"expected_account_id": self.target["sure_account_id"], "statement": {"period_start_on": "2026-09-01", "period_end_on": "2026-09-30",
                                               "closing_balance": "1209.75", "currency": "MXN"}})
         self.assertEqual(result["statement"]["corrected"]["closing_balance"], ["1209.7", "1209.75"])
         self.assertNotIn("opening_balance", result["statement"]["corrected"])   # 1000.0 == 1000.00
@@ -206,6 +203,28 @@ class FileStatement(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "filed statement ID"):
             self.run_import(sure)
         self.assertEqual(len(sure.calls), 1)
+
+    def test_different_statement_owner_is_rejected_before_upload(self):
+        for fixture in (DEBIT, CREDIT):
+            st = ni.parse(fixture)
+            sure = FakeSure(read={})
+            with self.subTest(kind=st.kind), self.assertRaisesRegex(ni.StatementError, "configured Nubank"):
+                ni.import_statement(st, b"%PDF", sure, {**self.target, "statement_ref": "9999", "primary_holder": "Ana Ejemplo"})
+            self.assertEqual(sure.calls, [])
+
+    def test_credit_suffix_shared_by_another_holder_is_rejected(self):
+        sure = FakeSure(read={})
+        with self.assertRaisesRegex(ni.StatementError, "cardholder"):
+            ni.import_statement(ni.parse(CREDIT), b"%PDF", sure, {
+                **self.target, "statement_ref": "1234", "primary_holder": "Another Person"})
+        self.assertEqual(sure.calls, [])
+
+    def test_filed_pdf_must_belong_to_the_selected_account(self):
+        for account in (None, {"id": "another"}):
+            sure = FakeSure(read={"account": account}, duplicate=True)
+            with self.subTest(account=account), self.assertRaisesRegex(ni.StatementError, "filed PDF"):
+                self.run_import(sure)
+            self.assertEqual(len(sure.calls), 1)
 
     def test_credit_card_opening_is_left_to_sure(self):
         st = ni.parse(CREDIT)

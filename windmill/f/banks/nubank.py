@@ -60,10 +60,10 @@ class Statement:
     period_end: dt.date
     balance: Decimal         # debit: money held; credit: amount owed
     transactions: list[Txn]
-    checks: dict[str, str]
     # debit only: the credit statement's "Adeudo del periodo anterior" leaves out
     # pending MSI, so it is not the opening of the balance above
     opening: Decimal | None = None
+    primary_holder: str = ""
 
 
 def money(s: str) -> Decimal:
@@ -153,14 +153,12 @@ def parse_debit(text: str) -> Statement:
     line = re.compile(rf"^\s*{DATE}\s{{2,}}(.+?)\s{{2,}}{AMOUNT}\s*$")
     txns: list[Txn] = []
     current: Txn | None = None
-    skipped_cajita = 0
     for raw in body.splitlines():
         m = line.match(raw)
         if m:
             d, mon, y, name, sign, amt = m.groups()
             name = " ".join(name.split())
             if CAJITA_MOVE.match(name):
-                skipped_cajita += 1
                 current = None
                 continue
             value = money(amt)
@@ -198,12 +196,7 @@ def parse_debit(text: str) -> Statement:
     if fees:
         txns.append(Txn(end, "Comisiones cobradas por Nu", fees))
 
-    return Statement("debit", acct, start, end, closing, txns, {
-        "movements in = Depósitos": str(deposits),
-        "movements out = Gastos": str(-spending),
-        "opening + in - out - fees + interest = closing": str(closing),
-        "cajita moves skipped": str(skipped_cajita),
-    }, opening=opening)
+    return Statement("debit", acct, start, end, closing, txns, opening=opening)
 
 
 # ------------------------------------------------------------------ credit
@@ -277,12 +270,10 @@ def parse_credit(text: str) -> Statement:
 
     regular = summary_amount(text, "Saldo cargos regulares")
     msi = summary_amount(text, "Saldo cargos a meses")
-    return Statement("credit", card, begin, end, regular + msi, txns, {
-        "charges = Total de cargos": str(charges),
-        "credits = Total de abonos": str(credits),
-        "revolving-balance credit skipped": str(revolving_credits),
-        "balance = regular + pending MSI": f"{regular} + {msi}",
-    })
+    holders = {" ".join(name.split()).casefold() for name in
+               re.findall(r"(?m)^\s*Tarjeta titular:[ \t]*([^\r\n]*)$", text)}
+    primary_holder = holders.pop() if len(holders) == 1 else ""
+    return Statement("credit", card, begin, end, regular + msi, txns, primary_holder=primary_holder)
 
 
 # ------------------------------------------------------------------ Sure
@@ -301,13 +292,6 @@ class Sure:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             raise RuntimeError(f"Sure {method} {path}: HTTP {e.code}") from None
-
-    def account_id(self, name: str) -> str:
-        _, res = self.call("GET", "/api/v1/accounts?per_page=100")
-        for a in res.get("accounts", res.get("data", [])):
-            if a.get("name") == name:
-                return a["id"]
-        raise RuntimeError(f"no Sure account named {name!r}; create it in Sure first")
 
     def upload_statement(self, account: str, filename: str, pdf: bytes) -> tuple[int, dict]:
         boundary = uuid.uuid4().hex
@@ -346,26 +330,35 @@ def file_statement(st: Statement, pdf: bytes, account: str, account_name: str, s
     data = res.get("data") or {}
     if not data.get("id"):
         raise RuntimeError("Sure did not return a filed statement ID")
+    if (data.get("account") or {}).get("id") != account:
+        raise StatementError("The filed PDF belongs to a different or unassigned Sure account")
     return {"filed": "ya estaba" if (res.get("meta") or {}).get("duplicate") else "sí",
             "id": data["id"], "read_from": data.get("read_from"),
             "sure_read": {f: data.get(f) for f in STATEMENT_FIELDS}}
 
 
-def complete_statement(st: Statement, filed: dict, sure: Sure) -> dict:
+def complete_statement(st: Statement, filed: dict, account: str, sure: Sure) -> dict:
     """Correct, from our checked values, what Sure read wrong or left blank."""
     ours = statement_fields(st)
     fixes = {f: v for f, v in ours.items() if not same(f, filed["sure_read"].get(f), v)}
     if fixes:
         sure.call("PATCH", f"/api/v1/account_statements/{filed['id']}",
-                  {"statement": {**fixes, "currency": "MXN"}})
+                  {"expected_account_id": account, "statement": {**fixes, "currency": "MXN"}})
     return {**filed, "corrected": {f: [filed["sure_read"].get(f), v] for f, v in fixes.items()}}
 
 
-def import_statement(st: Statement, pdf: bytes, sure: Sure, names: dict[str, str]) -> dict:
-    account = sure.account_id(names[st.kind])
+def import_statement(st: Statement, pdf: bytes, sure: Sure, target: dict) -> dict:
+    if st.kind == "credit" and (not st.primary_holder or
+                                st.primary_holder != " ".join(target["primary_holder"].split()).casefold()):
+        raise StatementError("The cardholder does not match the configured Nubank account")
+    if st.account_ref != target["statement_ref"]:
+        raise StatementError("The statement does not match the configured Nubank account")
+    account = str(uuid.UUID(target["sure_account_id"]))
+    name = "Nu Débito" if st.kind == "debit" else "Nu Crédito"
     # The statement goes to Sure first, so what Sure reads on its own is on record
     # before anything of ours is written.
-    filed = file_statement(st, pdf, account, names[st.kind], sure)
+    filed = file_statement(st, pdf, account, name, sure)
+    filed = complete_statement(st, filed, account, sure)
     created = existing = 0
     for t in st.transactions:
         status, _ = sure.call("POST", "/api/v1/transactions", {"transaction": {
@@ -387,12 +380,12 @@ def import_statement(st: Statement, pdf: bytes, sure: Sure, names: dict[str, str
         "account_id": account, "date": st.period_end.isoformat(), "amount": str(st.balance),
         "notes": f"Saldo según estado de cuenta Nu {st.period_start} a {st.period_end}"}})
     return {
-        "account": names[st.kind],
+        "account": name,
         "period": f"{st.period_start} to {st.period_end}",
         "transactions_created": created,
         "transactions_already_there": existing,
         "balance": str(st.balance),
-        "statement": complete_statement(st, filed, sure),
+        "statement": filed,
     }
 
 
@@ -419,6 +412,14 @@ def render(st: Statement, result: dict | None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def bank_variable(name: str) -> str:
+    request = urllib.request.Request(
+        f"{os.environ['BASE_INTERNAL_URL']}/api/w/{os.environ['WM_WORKSPACE']}/variables/get_value/f/banks/{name}",
+        headers={"Authorization": "Bearer " + os.environ["WM_TOKEN"]})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
 def main(pdf: bytes, dry_run: bool = False) -> str:
     """Check a statement and optionally import it into Sure."""
     if len(pdf) > 25 * 1024 * 1024 or not pdf.startswith(b"%PDF-"):
@@ -427,11 +428,7 @@ def main(pdf: bytes, dry_run: bool = False) -> str:
     if dry_run:
         return render(statement, None)
 
-    request = urllib.request.Request(
-        f"{os.environ['BASE_INTERNAL_URL']}/api/w/{os.environ['WM_WORKSPACE']}"
-        "/variables/get_value/f/banks/sure_api_key",
-        headers={"Authorization": "Bearer " + os.environ["WM_TOKEN"]})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        sure = Sure("http://sure-web.finance.svc.cluster.local", json.load(response))
-    result = import_statement(statement, pdf, sure, {"debit": "Nu Débito", "credit": "Nu Crédito"})
+    target = json.loads(bank_variable(f"nubank_{statement.kind}"))
+    sure = Sure("http://sure-web.finance.svc.cluster.local", bank_variable("sure_api_key"))
+    result = import_statement(statement, pdf, sure, target)
     return render(statement, result)
