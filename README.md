@@ -32,10 +32,54 @@ Home Assistant keeps its HTTP settings outside the repo. Open it once directly a
 (X-Forwarded-For), and trust `172.16.0.0/12`, the range Docker gives Traefik's network. Until then,
 `https://ha.<domain>` answers 400.
 
-Away from home, devices reach the lab over NetBird. `setup.sh` points the public records for the
-domain and `*.` the domain at the Pi's NetBird address, so they resolve anywhere without clashing
-with the network you are on; at home Blocky answers with the Pi's home address. Re-run
-`setup.sh` if the Pi ever gets a new NetBird address.
+By default, `core/setup.sh` publishes the Pi's NetBird address in public DNS. Devices away
+from home can resolve the names and connect over NetBird.
+
+### Use private DNS for the lab
+
+For Wi-Fi clients using iCloud Private Relay, a publicly nonexistent lab name can fall back
+to Blocky. Off-site clients then need private DNS, such as a NetBird nameserver for the lab
+domain with a route to Blocky.
+
+1. On the Pi, start at the root of the merged checkout used for setup. Edit `core/.env` and
+   add or replace the line `PUBLISH_NETBIRD_DNS=false`. Keep the Cloudflare token for
+   certificate renewal. Confirm the setting and check the local answer before proceeding:
+
+   ```bash
+   grep '^PUBLISH_NETBIRD_DNS=' core/.env | tail -1
+   domain=$(sed -n 's/^DOMAIN=//p' core/.env | tail -1)
+   pi=$(sed -n 's/^PI_IP=//p' core/.env | tail -1)
+   dig @"$pi" "nubank.$domain" A +short
+   ```
+
+   Expect `PUBLISH_NETBIRD_DNS=false` and the Pi's LAN address. The setting takes effect
+   on the next setup run. This migration requires no service restart.
+2. With setup idle, open the zone in **Cloudflare → DNS → Records**. Privately save the
+   name, value, TTL, proxy status and comment of the lab apex A pointing to the Pi's
+   NetBird address and the wildcard CNAME pointing to the lab apex. Delete the wildcard
+   first, then the apex A. Leave all certificate-validation TXT records in place.
+3. Use an authoritative nameserver from the zone's DNS page. Check the public replies
+   for the dashboard, the importer and a new subdomain, then compare with Blocky:
+
+   ```bash
+   read -rp 'Authoritative nameserver: ' ns
+   probe="wifi-check-$(date +%s).$domain"
+   for name in "$domain" "nubank.$domain" "$probe"; do
+     for type in A AAAA TYPE65; do
+       dig @"$ns" "$name" "$type" +norecurse +noall +comments +answer
+     done
+     dig @"$pi" "$name" A +short
+   done
+   ```
+
+   Public DNS should supply no address or alias. A fresh subdomain should return
+   `NXDOMAIN`; the apex may return an empty answer if another record exists there.
+   If a public address, alias or HTTPS target remains, inspect its owner before proceeding.
+   Blocky should return the Pi's LAN address for all three. Allow the old public TTL to expire. On home Wi-Fi with Private Relay on and VPN off, open the dashboard and
+   `https://nubank.<domain>/healthz` (expected `ok`).
+4. To roll back, restore the saved A and then the wildcard CNAME in Cloudflare with their
+   original settings. Restore the previous `PUBLISH_NETBIRD_DNS` setting in `core/.env`.
+   Repeat the authoritative checks and confirm the public answers lead to the saved address.
 
 ## Set up the cluster
 
