@@ -133,7 +133,7 @@ For both upgrades and fresh installs, publish the route, verify HTTPS at the exi
 ```bash
 kubectl apply -f k8s/apps/bank-import/legacy-ingress.yaml
 host=$(kubectl -n finance get ingress nubank-import -o jsonpath='{.spec.rules[0].host}')
-curl -fsS "https://$host/healthz" || exit 1
+curl --retry 8 --retry-delay 1 -fsS "https://$host/healthz" || exit 1
 # On an upgrade, retire the drained worker only after the new route answers.
 if kubectl -n finance get deploy/nubank-import >/dev/null 2>&1; then
   kubectl -n finance scale deploy/nubank-import --replicas=0
@@ -163,7 +163,7 @@ kubectl apply -k "$old"
 kubectl -n finance patch svc nubank-import -p '{"spec":{"selector":{"cutover":null}}}'
 kubectl -n finance rollout status deploy/nubank-import --timeout=5m
 kubectl apply -f "$backup/ingress.json"
-curl -fsS "https://$host/healthz"
+curl --retry 8 --retry-delay 1 -fsS "https://$host/healthz"
 ```
 
 Keep Windmill and both PVCs for receipts and recovery. For disaster recovery, restore the database and archive from the same quiesced backup. A private database dump can be taken with `kubectl -n finance exec windmill-postgres-0 -- pg_dump -Fc -U windmill windmill > "$backup/windmill.dump"`.
