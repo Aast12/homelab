@@ -1,9 +1,0 @@
-summary: Back up Sure and uploaded files
-description: Run the restricted backup command on the k3s control plane.
-lock: ''
-kind: script
-schema:
-  $schema: https://json-schema.org/draft/2020-12/schema
-  type: object
-  properties: {}
-  required: []

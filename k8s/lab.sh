@@ -103,6 +103,9 @@ subst_vars() { grep -oE '^[A-Z0-9_]+=' "$here/cluster.env" | grep -v K3S_TOKEN |
 
 apply_dir() {
   local dir=$1 out tries=0
+  if [[ $dir == "$here/apps/sure" && ${SURE_BACKUP_SEPARATE_VOLUME:-false} == true ]]; then
+    dir="$here/overlays/sure-offnode"
+  fi
   # A Job can't be changed in place, so Jobs labelled run-on-apply are deleted
   # and created again: they run on every apply, and a finished one stays (with
   # its log) until the next.

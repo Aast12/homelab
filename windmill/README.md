@@ -91,7 +91,7 @@ kubectl -n finance exec deploy/nubank-import -- tar -C /statements -czf - . > "$
 kubectl -n finance exec -i deploy/nubank-import -- tar -C /statements -dzf - < "$backup/archive.tgz"
 ```
 
-If the drain or comparison fails, keep the deployment and volume. Restore the Service with `kubectl -n finance patch svc nubank-import -p '{"spec":{"selector":{"cutover":null}}}'` and inspect the error. Before deleting anything, complete the [Sure restore drill](../k8s/apps/sure/README.md#copy-a-bundle-and-check-recovery), verify the private archive and confirm the first new statement submitted through Windmill is filed in Sure with the expected transactions and closing balance. Use a new statement once. The saved tarball restores into an empty private directory with `tar -xzf "$backup/archive.tgz" -C "$restore_dir"`. Windmill never reads or replays that archive.
+If the drain or comparison fails, keep the deployment and volume. Restore the Service with `kubectl -n finance patch svc nubank-import -p '{"spec":{"selector":{"cutover":null}}}'` and inspect the error. Before deleting anything, complete the [Sure restore drill](../k8s/apps/sure/README.md#restore-a-backup-in-an-isolated-cluster), verify the private archive and confirm the first new statement submitted through Windmill is filed in Sure with the expected transactions and closing balance. Use a new statement once. The saved tarball restores into an empty private directory with `tar -xzf "$backup/archive.tgz" -C "$restore_dir"`. Windmill never reads or replays that archive.
 
 ```bash
 kubectl -n finance delete --ignore-not-found ingress/nubank-import service/nubank-import deployment/nubank-import

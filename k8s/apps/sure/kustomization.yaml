@@ -11,3 +11,10 @@ secretGenerator:
   - name: sure-secrets
     namespace: finance
     envs: [secrets.env]
+configMapGenerator:
+  - name: sure-backup-verify
+    namespace: finance
+    files: [verify.rb]
+images:
+  - name: ghcr.io/aast12/homelab-sure
+    newTag: 0.7.7-2

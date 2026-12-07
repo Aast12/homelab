@@ -337,7 +337,7 @@ under the tag in `images/sure/TAG`. A published tag is never overwritten.
 To move to a newer Sure:
 
 1. Change `FROM` in `images/sure/Dockerfile`, bump `images/sure/TAG`, and set the same tag in
-   `k8s/apps/sure/40-app.yaml` (both deployments).
+   `k8s/apps/sure/kustomization.yaml` (web, worker and backup).
 2. Merge, and wait for the **Sure image** workflow on `main` to finish.
 3. Run `k8s/lab.sh apply sure`.
 

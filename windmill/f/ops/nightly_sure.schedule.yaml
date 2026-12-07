@@ -1,7 +1,0 @@
-summary: Back up Sure and its uploaded files
-schedule: '0 0 3 * * *'
-timezone: America/Mexico_City
-script_path: f/ops/sure_backup
-is_flow: false
-args: {}
-enabled: true
