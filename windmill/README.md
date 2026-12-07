@@ -4,7 +4,7 @@ Scripts live under `f/`. Each deployed script gets an authenticated webhook, a p
 
 ## Publish the Nubank job
 
-1. Complete the [Windmill installation](../k8s/apps/windmill/README.md) and roll out the merged [Sure image and backup](../k8s/apps/sure/README.md). Start at the root of the clean merged checkout with the Windmill port-forward active. In the **Homelab** workspace, create the **banks** folder, restrict its access to the people who handle statements, and add a secret variable at `f/banks/sure_api_key` containing the existing Sure read/write API key. Create two more **secret** variables in the same folder, `f/banks/nubank_debit` and `f/banks/nubank_credit`. Use this JSON object for debit. For credit also include `"primary_holder"` with the full name printed after **Tarjeta titular**.
+1. Complete the [Windmill installation](../k8s/apps/windmill/README.md) and roll out the merged [Sure image and backup](../k8s/apps/sure/README.md). Start at the root of the clean merged checkout. In the **Homelab** workspace, create the **banks** folder, restrict its access to the people who handle statements, and add a secret variable at `f/banks/sure_api_key` containing the existing Sure read/write API key. Create two more **secret** variables in the same folder, `f/banks/nubank_debit` and `f/banks/nubank_credit`. Use this JSON object for debit. For credit also include `"primary_holder"` with the full name printed after **Tarjeta titular**.
 
    ```json
    {"statement_ref":"<reference on this account’s statement>","sure_account_id":"<this account’s UUID>"}
@@ -16,7 +16,7 @@ Scripts live under `f/`. Each deployed script gets an authenticated webhook, a p
 
    ```bash
    read -rsp 'Windmill operator token: ' WM_TOKEN; echo
-   export WM_TOKEN WM_WORKSPACE=homelab BASE_INTERNAL_URL=http://localhost:18080
+   export WM_TOKEN WM_WORKSPACE=homelab BASE_INTERNAL_URL=https://windmill.lab.alamst.me
    (cd windmill && npx --yes windmill-cli@1.903.1 script push f/banks/nubank.py)
    unset WM_TOKEN
    ```
@@ -111,7 +111,7 @@ The on-demand script sets application logins, connects downloaders and configure
    ```bash
    set -euo pipefail
    read -rsp 'Windmill operator token: ' WM_TOKEN; echo
-   export WM_TOKEN WM_WORKSPACE=homelab BASE_INTERNAL_URL=http://localhost:18080
+   export WM_TOKEN WM_WORKSPACE=homelab BASE_INTERNAL_URL=https://windmill.lab.alamst.me
    wm() { npx --yes windmill-cli@1.903.1 "$@"; }
    ```
 
