@@ -19,6 +19,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
+IMPORT_FAILED = "Import did not finish. Check the run in Windmill or the private statement archive."
+
+
 def archive(body, content_type, filename, folder):
     if content_type.startswith("multipart/form-data"):
         msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
@@ -92,6 +95,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, "Receipt not found")
         for attempt in reversed(record["attempts"]):
             if attempt.get("job_id") == job:
+                if attempt["status"] == 502:
+                    return self.send(502, IMPORT_FAILED)
                 return self.send(attempt["status"], attempt["message"])
         return self.send(404, "Receipt not found")
 
@@ -121,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = run.get("result")
                 if run.get("success") and isinstance(result, dict) and result.get("status") in (200, 422):
                     return self.send(result["status"], result["message"])
-                return self.send(502, "Import did not finish. Check the run in Windmill.")
+                return self.send(502, IMPORT_FAILED)
             if time.monotonic() >= deadline:
                 return self.pending(job)
             time.sleep(0.2)

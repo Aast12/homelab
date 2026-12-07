@@ -84,6 +84,10 @@ class BankUpload(unittest.TestCase):
         with patch.object(intake, "windmill", side_effect=error):
             with self.request("/jobs/" + job) as r:
                 self.assertEqual((r.status, r.read()), (422, b"rejected"))
+            metadata.write_text(json.dumps({"attempts": [
+                {"job_id": job, "status": 502, "message": "private upstream error"}]}))
+            with self.request("/jobs/" + job) as r:
+                self.assertEqual((r.status, r.read()), (502, intake.IMPORT_FAILED.encode()))
 
     def test_duplicate_uploads_publish_only_complete_bytes(self):
         pdf = b"%PDF" + bytes(range(256)) * 4096

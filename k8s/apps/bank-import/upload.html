@@ -31,6 +31,7 @@ document.getElementById('f').onsubmit = async (e) => {
   const job = location.hash.slice(1);
   if (!file && receiptPattern.test(job)) return show(await fetch('jobs/' + job, {headers: {'X-Token': t.value}}));
   if (!file) { out.textContent = 'Elige un PDF.'; return; }
+  history.replaceState(null, '', location.pathname + location.search);
   try { localStorage.setItem('token', t.value); } catch (e) {}
   out.textContent = 'Importando…';
   const r = await fetch('import', {method: 'POST', body: file,
