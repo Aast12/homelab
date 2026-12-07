@@ -5,6 +5,7 @@ resources:
   - postgres.yaml
   - namespace.yaml
   - helmchart.yaml
+  - ui-ingress.yaml
 configurations:
   - secret-references.yaml
 secretGenerator:
