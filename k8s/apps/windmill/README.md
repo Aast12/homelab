@@ -6,12 +6,11 @@ The official Helm chart runs the Community server and worker in namespace `windm
 
 1. Start in `~/projs/homelab` at the clean revision verified on remote main. For a new database, set `POSTGRES_PASSWORD` in the private file `k8s/apps/windmill/secrets.env`. Generate a password with `openssl rand -hex 32` and save a private backup. For an existing database, keep the current password. You can remove the old `DATABASE_URL` line.
 
-2. Install from the main workspace. On first install, anyone who can reach the HTTPS hostname can use the default login until you replace it. Use this path when you control access during setup.
+2. Install Windmill and its HTTPS ingress from the main workspace.
 
    ```bash
    cd ~/projs/homelab
-   export KUBECONFIG="$PWD/k8s/kubeconfig"
-   k8s/lab.sh apply --strict windmill && kubectl apply -f k8s/apps/windmill/ui-ingress.yaml
+   KUBECONFIG="$PWD/k8s/kubeconfig" k8s/lab.sh apply --strict windmill
    ```
 
 3. Open [the dashboard](https://windmill.lab.alamst.me). On first login, use `admin@windmill.dev` / `changeme`, replace the default admin credentials, and create the **Homelab** workspace with ID `homelab`. On an existing installation, sign in as usual. Open the workspace to verify the deployment. If startup fails, keep the database volume and the saved password and reapply after correcting the configuration.
