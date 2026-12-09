@@ -1,0 +1,42 @@
+# Runs on every `lab.sh apply windmill`: workspace, folder, variables and the Nubank script (see publish.py).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: windmill-publish
+  labels:
+    lab.alamst.me/run-on-apply: "true"
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: publish
+          image: python:3.13.17-slim
+          command: [python, /app/publish.py]
+          env:
+            - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+            - name: SUPERADMIN_SECRET
+              valueFrom: { secretKeyRef: { name: windmill-superadmin, key: SUPERADMIN_SECRET } }
+          envFrom:
+            - secretRef: { name: nubank-import, optional: true }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits:   { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: app, mountPath: /app, readOnly: true }
+            - { name: script, mountPath: /script, readOnly: true }
+      volumes:
+        - name: app
+          configMap: { name: windmill-publish }
+        - name: script
+          configMap: { name: nubank-script }

@@ -254,7 +254,7 @@ before explicitly removing that marker. `rollback` does not recover deploy or ba
 
 The shared Windmill instance runs scripts from [the workspace](windmill). The Nubank job reads Mexican debit and credit statement PDFs, validates their totals and imports the original PDF, transactions and closing balance into Sure. It uses stable transaction IDs for repeat submissions.
 
-[Install Windmill](k8s/apps/windmill/README.md), then [publish and run the bank script](windmill/README.md). The same workspace supports additional scripts, schedules and webhooks.
+`k8s/lab.sh apply windmill` also publishes the script and serves the address the iPhone Shortcut sends statements to, `https://nubank.lab.alamst.me/import`. [Install Windmill](k8s/apps/windmill/README.md) and [set the Nubank values](windmill/README.md#set-the-values). The same workspace supports additional scripts, schedules and webhooks.
 
 ## The Sure image
 

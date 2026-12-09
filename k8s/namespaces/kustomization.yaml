@@ -5,3 +5,4 @@ resources:
   - dashboard.yaml
   - finance.yaml
   - media.yaml
+  - windmill.yaml

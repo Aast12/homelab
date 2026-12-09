@@ -27,6 +27,8 @@ spec:
         extraEnv:
           - name: PGPASSWORD
             valueFrom: {secretKeyRef: {key: POSTGRES_PASSWORD}}
+          - name: SUPERADMIN_SECRET
+            valueFrom: {secretKeyRef: {name: windmill-superadmin, key: SUPERADMIN_SECRET}}
       appReplicas: 1
       extraReplicas: 0
       imagePullPolicy: IfNotPresent

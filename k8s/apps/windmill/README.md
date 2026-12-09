@@ -6,16 +6,20 @@ The official Helm chart runs the Community server and worker in namespace `windm
 
 1. Start in `~/projs/homelab` at the clean revision verified on remote main. For a new database, set `POSTGRES_PASSWORD` in the private file `k8s/apps/windmill/secrets.env`. Generate a password with `openssl rand -hex 32` and save a private backup. For an existing database, keep the current password. You can remove the old `DATABASE_URL` line.
 
-2. Install Windmill and its HTTPS ingress from the main workspace.
+2. Install Windmill, its HTTPS ingress and the Nubank upload service.
 
    ```bash
    cd ~/projs/homelab
    KUBECONFIG="$PWD/k8s/kubeconfig" k8s/lab.sh apply --strict windmill
    ```
 
-3. Open [the dashboard](https://windmill.lab.alamst.me). On first login, use `admin@windmill.dev` / `changeme`, replace the default admin credentials, and create the **Homelab** workspace with ID `homelab`. On an existing installation, sign in as usual. Open the workspace to verify the deployment. If startup fails, keep the database volume and the saved password and reapply after correcting the configuration.
+   The first start takes a few minutes. The apply also creates the Secret `windmill-superadmin` once, which the upload service and the publishing job use to call Windmill, and runs the job `windmill-publish` on every apply. It creates the workspace `homelab` and its `banks` folder, copies the Nubank values into the folder's variables and publishes `f/banks/nubank`. Follow it with `kubectl -n windmill logs -f job/windmill-publish`.
 
-For the first script and Shortcut setup, see [the workspace guide](../../../windmill/README.md).
+3. Set the [Nubank values](../../../windmill/README.md#set-the-values). The upload service starts once the Secret `nubank-import` exists; apply again after changing them.
+
+4. Open [the dashboard](https://windmill.lab.alamst.me). The first login is `admin@windmill.dev` / `changeme`: replace those credentials. The `homelab` workspace is already there.
+
+If startup fails, keep the database volume and the saved password and reapply after correcting the configuration.
 
 ## Backup and recovery
 
