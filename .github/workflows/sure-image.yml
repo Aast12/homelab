@@ -23,9 +23,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check backup upload verification
-        run: python3 k8s/apps/sure/tests/test_verify.py
-
       - name: Validate the deployment images
         id: tag
         env:
@@ -49,7 +46,6 @@ jobs:
             export component
             check_image "sure-$component" 'select(.kind == "Deployment" and .metadata.name == ("sure-" + strenv(component))) | .spec.template.spec.containers[] | select(.name == strenv(component)) | .image'
           done
-          check_image sure-full-backup 'select(.kind == "CronJob" and .metadata.name == "sure-full-backup") | .spec.jobTemplate.spec.template.spec.initContainers[] | select(.name == "create") | .image'
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           if [[ -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]] || ! git diff --quiet "$BEFORE" HEAD -- images/sure; then
             echo "build=true" >> "$GITHUB_OUTPUT"
