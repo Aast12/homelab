@@ -5,10 +5,7 @@ metadata:
   name: nubank-upload
   annotations:
     lab.alamst.me/releases: none
-  labels:
-    app.kubernetes.io/name: nubank-upload
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: nubank-upload
