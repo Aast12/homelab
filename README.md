@@ -131,9 +131,8 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 | `k8s/apps/jellyfin` | Jellyfin | `media` | no |
 | `k8s/apps/audiobookshelf` | Audiobookshelf | `media` | no |
 | `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, configured by Windmill | `media` | one login, API keys, Proton VPN key |
-| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with [nightly backups of its database and uploaded files](k8s/apps/sure/README.md) | `finance` | app secrets |
+| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with nightly database dumps | `finance` | app secrets |
 | `k8s/apps/windmill` | Shared workflow server, workers and PostgreSQL job queue | `windmill` | PostgreSQL credentials |
-| `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
 | `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
 | `k8s/apps/infisical` | [Infisical secrets manager](#infisical-secrets-manager) | `infisical` | app keys and passwords for Postgres and Redis |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
@@ -295,36 +294,6 @@ The shared Windmill instance runs scripts from [the workspace](windmill). The Nu
 
 [Install Windmill](k8s/apps/windmill/README.md), then [publish and run the bank script](windmill/README.md). The same workspace supports additional scripts, schedules and webhooks.
 
-## Sync American Express
-
-Sure reads the Amex card through its built-in SimpleFIN connection, from a small bridge to
-Syncfy in the cluster. Syncfy logs in to Amex with the password it saved when the card was
-connected. It syncs only when Sure does (the first visit of the day, or the Sync button), and at
-most once every 24 hours (`MIN_SYNC_HOURS` in `deployment.yaml`). Syncfy usually holds about 60
-days of history.
-
-It needs a Syncfy user with the card connected and its password saved. Connecting a bank isn't
-in this repo yet ([#16](https://github.com/Aast12/homelab/issues/16)).
-
-1. Fill in `k8s/apps/syncfy-bridge/secrets.env` and run `k8s/lab.sh apply syncfy-bridge`.
-2. Wait for the new pod, then print a one-use setup token:
-   ```bash
-   kubectl -n finance rollout status deploy/syncfy-bridge
-   kubectl -n finance exec deploy/syncfy-bridge -- python /app/syncfy_bridge.py setup-token
-   ```
-3. In Sure, go to Settings → Bank sync → SimpleFIN and paste the token. Sure lists the card; set
-   it up as a **Credit Card**, or link it to an existing card account.
-
-When upgrading from reusable setup tokens, generate a fresh `BRIDGE_TOKEN` before applying:
-old setup tokens contained the old access password. Reconnect Sure using steps 2–3 and link
-the existing card. Do the same after each password rotation. If the pod is replaced before
-Sure claims a setup token, print a new one; an already connected Sure needs no change for a
-pod replacement alone.
-
-If Syncfy can't log in, Sure's sync summary shows why and the card keeps its last data. To see
-what Sure receives, without syncing:
-`kubectl -n finance exec deploy/syncfy-bridge -- python /app/syncfy_bridge.py check`.
-
 ## The Sure image
 
 The cluster runs `ghcr.io/aast12/homelab-sure`, built from `images/sure`: the Sure release pinned
@@ -333,13 +302,6 @@ correct them. The Nubank import files statements through it.
 
 GitHub Actions builds it on every push that changes `images/sure`, and publishes it from `main`
 under the tag in `images/sure/TAG`. A published tag is never overwritten.
-
-To move to a newer Sure:
-
-1. Change `FROM` in `images/sure/Dockerfile`, bump `images/sure/TAG`, and set the same tag in
-   `k8s/apps/sure/kustomization.yaml` (web, worker and backup).
-2. Merge, and wait for the **Sure image** workflow on `main` to finish.
-3. Run `k8s/lab.sh apply sure`.
 
 ## Where the data lives
 
@@ -350,7 +312,6 @@ To move to a newer Sure:
 | Pi, `core/homeassistant`, `core/glance` | Home Assistant and Glance settings, in the repo |
 | Media nodes, `/data` | The media library in `/data/media`, downloads in `/data/torrents` and `/data/usenet`; the same paths inside every media app |
 | Windmill PostgreSQL volume | Workspaces, encrypted variables, script versions, queued inputs and run history |
-| Syncfy, outside the homelab | The Amex login and password, and the card's balance and transactions |
 | Cluster volumes | Each app's settings. `kubectl get pv` lists them; k3s keeps them under `/var/lib/rancher/k3s/storage` on the node that runs the app |
 
 ## Add an app
