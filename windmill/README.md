@@ -62,8 +62,7 @@ The on-demand script sets application logins, connects downloaders and configure
    ```bash
    set -euo pipefail
    read -rsp 'Windmill operator token: ' WM_TOKEN; echo
-   export WM_TOKEN WM_WORKSPACE=homelab BASE_INTERNAL_URL=https://windmill.lab.alamst.me
-   wm() { npx --yes windmill-cli@1.903.1 "$@"; }
+   wm() { npx --yes windmill-cli@1.903.1 --workspace homelab --base-url https://windmill.lab.alamst.me --token "$WM_TOKEN" "$@"; }
    ```
 
 2. Refresh the encrypted settings from the Secret used by the running Sonarr deployment. The filter includes the settings used to configure the apps. The VPN’s private key stays on the downloads pod.

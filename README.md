@@ -83,7 +83,9 @@ inputs exist:
    `ENCRYPTION_KEY` in your password manager: without it Infisical's data can't be read. Open
    `https://infisical.lab.alamst.me` and create the first account (it becomes the administrator).
 2. Create a project `homelab` and, in its `prod` environment, these folders and secrets
-   (Secrets → Add Folder, then Add Secret):
+   (Secrets → Add Folder, then Add Secret). On an existing install, copy the current values into
+   Infisical exactly (Sure's `SECRET_KEY_BASE`, LiteLLM's master and salt keys, the Nubank
+   `UPLOAD_TOKEN` and `SURE_API_KEY`) and never generate new ones:
 
    | Folder | Secret | Value |
    |---|---|---|
@@ -147,11 +149,6 @@ cost. Its widgets that need these values say so until they are set in `core/.env
 3. `GITHUB_TOKEN` (optional): a token with no permissions, to lift GitHub's lookup limit.
 
 Then `cd core && docker compose up -d --force-recreate glance` on the Pi.
-
-An app appears on the dashboard through annotations on its Ingress (or labels on a Pi service):
-`lab.alamst.me/dashboard` (`home`, `media` or `admin`), `lab.alamst.me/title`,
-`lab.alamst.me/icon` and, for Pi services, `lab.alamst.me/url`. `lab.alamst.me/releases` on a
-workload (`<container>=<owner>/<repo>`, or `none`) names the GitHub releases its image follows.
 
 ## Where the data lives
 

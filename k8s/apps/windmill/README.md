@@ -19,8 +19,10 @@ Restore into a fresh PostgreSQL 17 initialised with `POSTGRES_USER=windmill` and
 `POSTGRES_DB=postgres`, with the workers stopped, skipping the role the image already created:
 
 ```bash
-grep -vx 'CREATE ROLE windmill;' windmill-<date>.sql |
-  kubectl -n windmill exec -i <new-postgres-pod> -- psql -X -v ON_ERROR_STOP=1 -U windmill -d postgres >/dev/null
+read -rp 'Dump file: ' dump
+read -rp 'New PostgreSQL pod: ' pod
+grep -vx 'CREATE ROLE windmill;' "$dump" |
+  kubectl -n windmill exec -i "$pod" -- psql -X -v ON_ERROR_STOP=1 -U windmill -d postgres >/dev/null
 ```
 
 Check pending imports against Sure before starting the workers again.
