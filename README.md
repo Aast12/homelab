@@ -352,22 +352,3 @@ under the tag in `images/sure/TAG`. A published tag is never overwritten.
 Run `k8s/lab.sh node agent --media <user@node>`. A pod only sees the disk of the node it runs on,
 so the new node needs the same library at `/data`, from a shared disk or a NAS mounted
 there.
-
-## Apply the Blocky management-port change
-
-On the Pi, verify the deployment revision is in `origin/main` and use its clean checkout. Supply the existing private `core/.env` and the running Compose project name. This recreates Blocky and briefly interrupts DNS.
-
-```bash
-set -euo pipefail
-git fetch origin main
-git merge-base --is-ancestor HEAD origin/main
-test -z "$(git status --porcelain)"
-cd core
-read -rp 'Absolute path to existing core/.env: ' envfile
-project=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' blocky)
-docker compose --project-name "$project" --env-file "$envfile" up -d --no-deps blocky
-docker port blocky 4000/tcp | grep -Fx '127.0.0.1:4000'
-curl -fsS --retry 12 --retry-connrefused http://127.0.0.1:4000/api/blocking/status
-```
-
-From a LAN device, query a lab hostname with the Pi as its DNS server and verify TCP port 4000 on the Pi refuses connections. If DNS fails, reapply only Blocky from the previous clean merged revision with the same project and env file. A successful server bootstrap now writes a private, validated `k8s/kubeconfig`. Retry the original `k8s/lab.sh node server <ssh-target>` if its first fetch failed.
