@@ -11,8 +11,8 @@
 #       Apply namespaces, infrastructure and the apps in k8s/apps (all of them,
 #       or the ones named). Anything whose secrets.env is missing or incomplete
 #       is skipped, and so is an app that reads secrets from Infisical while
-#       infra/infisical-operator is not configured; --strict stops instead,
-#       before applying anything.
+#       infra/infisical-operator is not configured or Infisical has not yet
+#       provided them; --strict stops instead.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -138,22 +138,54 @@ ensure_db_password() {
   echo "  created secret $app-db"
 }
 
-apply_dir() {
-  local dir=$1 out tries=0
-  # A Job can't be changed in place, so Jobs labelled run-on-apply are deleted
-  # and created again: they run on every apply, and a finished one stays (with
-  # its log) until the next.
-  kubectl kustomize "$dir" | envsubst "$(subst_vars)" \
-    | kubectl delete -f - -l lab.alamst.me/run-on-apply=true --ignore-not-found --wait >/dev/null 2>&1 || true
-  # cert-manager installs its own resource types; the first apply can race it
-  until out=$(kubectl kustomize "$dir" | envsubst "$(subst_vars)" | kubectl apply -f - 2>&1); do
+# Applies the manifest on stdin. cert-manager and the Infisical operator install
+# their own resource types; the first apply can race them.
+apply_manifest() {
+  local manifest out tries=0
+  manifest=$(cat)
+  until out=$(kubectl apply -f - <<<"$manifest" 2>&1); do
     if grep -qE 'ensure CRDs are installed|could not find the requested resource' <<<"$out" && ((tries++ < 30)); then
-      echo "  waiting for resource types to be installed..."; sleep 10
+      echo "  waiting for resource types to be installed..." >&2; sleep 10
     else
       echo "$out" >&2; return 1
     fi
   done
   echo "$out" | sed 's/^/  /'
+}
+
+apply_dir() {
+  local dir=$1
+  # A Job can't be changed in place, so Jobs labelled run-on-apply are deleted
+  # and created again: they run on every apply, and a finished one stays (with
+  # its log) until the next.
+  kubectl kustomize "$dir" | envsubst "$(subst_vars)" \
+    | kubectl delete -f - -l lab.alamst.me/run-on-apply=true --ignore-not-found --wait >/dev/null 2>&1 || true
+  kubectl kustomize "$dir" | envsubst "$(subst_vars)" | apply_manifest
+}
+
+# An app's pods are recreated by every apply, so one that reads a Secret from
+# Infisical must not be applied before it is there. Applies the folder's
+# infisical-secret.yaml alone and waits up to two minutes for the Secrets it
+# targets to hold every key listed in its lab.alamst.me/required-keys
+# annotation. When they do not, prints why and fails.
+await_synced_secrets() {
+  local manifest keys target key missing deadline=$((SECONDS + 120))
+  manifest=$(envsubst "$(subst_vars)" < "$1/infisical-secret.yaml")
+  apply_manifest <<<"$manifest" >/dev/null || { echo "its infisical-secret.yaml did not apply"; return 1; }
+  keys=$(kubectl get -f - -o jsonpath='{.items[0].metadata.annotations.lab\.alamst\.me/required-keys}' <<<"$manifest")
+  [[ -n $keys ]] || { echo "its infisical-secret.yaml lists no required-keys"; return 1; }
+  while :; do
+    missing=()
+    while read -r target; do
+      for key in $keys; do
+        [[ -n $(kubectl -n "${target%/*}" get secret "${target#*/}" -o jsonpath="{.data.$key}" 2>/dev/null) ]] ||
+          missing+=("${target#*/}/$key")
+      done
+    done < <(kubectl get -f - -o jsonpath='{range .items[0].spec.targets[*]}{.namespace}/{.name}{"\n"}{end}' <<<"$manifest")
+    ((${#missing[@]} == 0)) && return 0
+    ((SECONDS < deadline)) || { echo "Infisical has not provided ${missing[*]}"; return 1; }
+    sleep 5
+  done
 }
 
 # Makes a random secret the first time; later applies leave it as it is.
@@ -191,6 +223,10 @@ cmd_apply() {
 
   for d in "${todo[@]}"; do
     echo "applying $d"
+    if [[ -f $here/$d/infisical-secret.yaml ]] && ! why=$(await_synced_secrets "$here/$d"); then
+      $strict && die "$d: $why"
+      echo "  skipped: $why"; skipped+=("$d ($why)"); continue
+    fi
     ensure_db_password "${d#apps/}"
     if [[ $d == apps/windmill ]]; then generate_secret windmill windmill-superadmin SUPERADMIN_SECRET; fi
     apply_dir "$here/$d"
