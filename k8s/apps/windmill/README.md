@@ -1,44 +1,29 @@
-# Self-host Windmill
+# Windmill
 
-The official Helm chart runs the Community server and worker in namespace `windmill`. PostgreSQL stores scripts, encrypted variables, queued inputs and run history. The database is the platform’s only persistent volume.
+The official Helm chart runs the Community server and one worker. PostgreSQL holds the workspaces,
+encrypted variables, script versions, queued inputs and run history; it is the only volume.
+`k8s/lab.sh apply windmill` installs it, creates the database password and the `windmill-superadmin`
+Secret once, and runs the `windmill-publish` job, which creates the `homelab` workspace, publishes the
+scripts and keeps the Secret `nubank-upload-token`: a token that can only run `f/banks/nubank` and read
+its runs, which the upload service uses (`kubectl -n windmill logs job/windmill-publish`).
 
-### Deploy Windmill
+The first dashboard login is `admin@windmill.dev` / `changeme`: replace it.
 
-1. Start in `~/projs/homelab` at the clean revision verified on remote main. For a new database, set `POSTGRES_PASSWORD` in the private file `k8s/apps/windmill/secrets.env`. Generate a password with `openssl rand -hex 32` and save a private backup. For an existing database, keep the current password. You can remove the old `DATABASE_URL` line.
-
-2. Install Windmill and its HTTPS ingress from the main workspace.
-
-   ```bash
-   cd ~/projs/homelab
-   KUBECONFIG="$PWD/k8s/kubeconfig" k8s/lab.sh apply --strict windmill
-   ```
-
-3. Open [the dashboard](https://windmill.lab.alamst.me). On first login, use `admin@windmill.dev` / `changeme`, replace the default admin credentials, and create the **Homelab** workspace with ID `homelab`. On an existing installation, sign in as usual. Open the workspace to verify the deployment. If startup fails, keep the database volume and the saved password and reapply after correcting the configuration.
-
-For the first script and Shortcut setup, see [the workspace guide](../../../windmill/README.md).
-
-## Backup and recovery
-
-Keep the database credentials and a private, off-node backup of the whole PostgreSQL cluster, including Windmill’s database roles. Run from the operator machine:
+## Back up and restore
 
 ```bash
-set -euo pipefail
 umask 077
-backup=$(mktemp -d "$HOME/windmill-backup.XXXXXXXX")
-kubectl -n windmill exec windmill-postgres-0 -- pg_dumpall -U windmill > "$backup/cluster.sql"
+kubectl -n windmill exec windmill-postgres-0 -- pg_dumpall -U windmill > windmill-$(date +%F).sql
 ```
 
-To verify or recover, use a fresh PostgreSQL 17 instance initialised with `POSTGRES_USER=windmill` and `POSTGRES_DB=postgres`, isolated from workers. The restore skips just the creation of the existing bootstrap role and restores its original permissions and password. Set the context and pod to this empty replacement. Restore and check the workspace and scripts:
+Restore into a fresh PostgreSQL 17 initialised with `POSTGRES_USER=windmill` and
+`POSTGRES_DB=postgres`, with the workers stopped, skipping the role the image already created:
 
 ```bash
-read -rp 'Replacement Kubernetes context: ' recovery_context
-read -rp 'Replacement database pod (in namespace windmill): ' recovery_pod
-set -o pipefail
-awk '!seen && $0 == "CREATE ROLE windmill;" {seen=1; next} {print} END {if (!seen) exit 1}' "$backup/cluster.sql" | \
-  kubectl --context "$recovery_context" -n windmill exec -i "$recovery_pod" -- \
-  psql -X -v ON_ERROR_STOP=1 -U windmill -d postgres > /dev/null
-kubectl --context "$recovery_context" -n windmill exec "$recovery_pod" -- \
-  psql -X -U windmill -d windmill -c 'SELECT id FROM workspace' -c 'SELECT DISTINCT path FROM script'
+read -rp 'Dump file: ' dump
+read -rp 'New PostgreSQL pod: ' pod
+grep -vx 'CREATE ROLE windmill;' "$dump" |
+  kubectl -n windmill exec -i "$pod" -- psql -X -v ON_ERROR_STOP=1 -U windmill -d postgres >/dev/null
 ```
 
-For an actual recovery, keep the workers stopped until you have checked pending imports against Sure. Point the platform’s database secret at the verified replacement, then reapply the platform and verify its API over HTTPS.
+Check pending imports against Sure before starting the workers again.

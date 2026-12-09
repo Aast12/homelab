@@ -41,7 +41,7 @@ spec:
             - name: POSTGRES_DB
               valueFrom: { configMapKeyRef: { name: sure-config, key: POSTGRES_DB } }
             - name: POSTGRES_PASSWORD
-              valueFrom: { secretKeyRef: { name: sure-secrets, key: POSTGRES_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: sure-db, key: POSTGRES_PASSWORD } }
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           volumeMounts:

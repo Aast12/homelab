@@ -6,22 +6,19 @@ spec:
   chart: oci://ghcr.io/berriai/litellm/chart/litellm
   version: 1.112.0
   targetNamespace: litellm
-  set:
-    masterKey.secretName: litellm-secrets
-    database.writer.passwordSecret.name: litellm-secrets
-    gateway.envSecrets[0]: litellm-secrets
-    backend.envSecrets[0]: litellm-secrets
   valuesContent: |-
     fullnameOverride: litellm-proxy
     image:
       digest: sha256:7e26f198655a9c3f5e920a3de3f99cb6a12d8e9ace2fa6259a95909f1f208dcd
     masterKey:
+      secretName: litellm-keys
       secretKey: LITELLM_MASTER_KEY
     database:
       writer:
         host: postgres
         dbname: litellm
         passwordSecret:
+          name: litellm-db
           usernameKey: POSTGRES_USER
           passwordKey: POSTGRES_PASSWORD
     ingress:
@@ -41,16 +38,18 @@ spec:
         limits: {memory: 128Mi}
       deploymentAnnotations: {lab.alamst.me/releases: none}
     backend:
+      envSecrets: [litellm-keys]
       gatewayUrl: https://litellm-api.lab.alamst.me
       hpa: {enabled: false}
-      deploymentAnnotations: {lab.alamst.me/releases: none}
+      deploymentAnnotations: {lab.alamst.me/releases: none, secrets.infisical.com/auto-reload: "true"}
       resources: &serverResources
         requests: {cpu: 200m, memory: 1152Mi}
         limits: {memory: 2Gi}
     gateway:
+      envSecrets: [litellm-keys]
       hpa: {enabled: false}
       # The gateway stands for the image all three components run.
-      deploymentAnnotations: {lab.alamst.me/releases: gateway=BerriAI/litellm}
+      deploymentAnnotations: {lab.alamst.me/releases: gateway=BerriAI/litellm, secrets.infisical.com/auto-reload: "true"}
       resources: *serverResources
       config:
         proxy_config:

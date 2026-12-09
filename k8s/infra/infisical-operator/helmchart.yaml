@@ -1,0 +1,20 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: infisical-operator
+  namespace: kube-system
+spec:
+  repo: https://dl.cloudsmith.io/public/infisical/helm-charts/helm/charts/
+  chart: secrets-operator
+  version: 0.11.22
+  targetNamespace: infisical-operator
+  valuesContent: |-
+    defaultInfisicalConnection:
+      enabled: true
+      address: http://infisical.infisical.svc.cluster.local:8080
+    defaultInfisicalAuth:
+      enabled: true
+      method: universal
+      universal:
+        clientIdRef: {name: infisical-identity, namespace: infisical-operator, key: clientId}
+        clientSecretRef: {name: infisical-identity, namespace: infisical-operator, key: clientSecret}

@@ -1,0 +1,86 @@
+# The address the iPhone Shortcut posts statements to; the code is nubank_upload.py.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nubank-upload
+  annotations:
+    lab.alamst.me/releases: none
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nubank-upload
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nubank-upload
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: nubank-upload
+          image: python:3.13.17-slim
+          command: [python, /app/nubank_upload.py]
+          env:
+            - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits:   { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: app, mountPath: /app, readOnly: true }
+            - { name: secrets, mountPath: /secrets, readOnly: true }
+      volumes:
+        - name: app
+          configMap: { name: nubank-upload }
+        - name: secrets
+          projected:
+            sources:
+              - secret:
+                  name: nubank-import
+                  items: [{ key: UPLOAD_TOKEN, path: UPLOAD_TOKEN }]
+              - secret:
+                  name: nubank-upload-token
+                  items: [{ key: WINDMILL_TOKEN, path: WINDMILL_TOKEN }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nubank-upload
+spec:
+  selector:
+    app.kubernetes.io/name: nubank-upload
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nubank-upload
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [nubank.lab.alamst.me]
+  rules:
+    - host: nubank.lab.alamst.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: nubank-upload
+                port:
+                  name: http

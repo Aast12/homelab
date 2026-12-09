@@ -4,4 +4,7 @@ resources:
   - cert-manager.yaml
   - dashboard.yaml
   - finance.yaml
+  - infisical-operator.yaml
+  - litellm.yaml
   - media.yaml
+  - windmill.yaml

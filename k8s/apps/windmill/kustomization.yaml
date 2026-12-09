@@ -3,10 +3,13 @@ kind: Kustomization
 namespace: windmill
 resources:
   - postgres.yaml
-  - namespace.yaml
   - helmchart.yaml
-configurations:
-  - secret-references.yaml
-secretGenerator:
-  - name: windmill-secrets
-    envs: [secrets.env]
+  - publish.yaml
+  - nubank-upload.yaml
+  - ../../../windmill
+  - infisical-secret.yaml
+configMapGenerator:
+  - name: windmill-publish
+    files: [publish.py]
+  - name: nubank-upload
+    files: [nubank_upload.py]

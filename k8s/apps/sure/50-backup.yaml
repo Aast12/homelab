@@ -11,100 +11,41 @@ spec:
       storage: 5Gi
 ---
 apiVersion: v1
-kind: Service
+kind: ServiceAccount
 metadata:
-  name: sure-backup-store
+  name: sure-backup
   namespace: finance
-spec:
-  selector:
-    app.kubernetes.io/name: sure-backup-store
-  ports:
-    - { name: sftp, port: 2022, targetPort: sftp }
 ---
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
 metadata:
-  name: sure-backup-store
+  name: sure-backup
   namespace: finance
-  annotations:
-    lab.alamst.me/releases: none
-spec:
-  replicas: 1
-  strategy: { type: Recreate }
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: sure-backup-store
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: sure-backup-store
-    spec:
-      automountServiceAccountToken: false
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - topologyKey: kubernetes.io/hostname
-              labelSelector:
-                matchExpressions:
-                  - key: app.kubernetes.io/name
-                    operator: In
-                    values: [sure-postgres, sure-web, sure-worker]
-      initContainers:
-        - name: prepare-directory
-          image: rclone/rclone:1.71
-          command: [sh, -ec]
-          args:
-            - |
-              umask 077
-              mkdir -p /claim/sure-full
-              chown 1000:1000 /claim/sure-full
-              chmod 0700 /claim/sure-full
-          securityContext:
-            runAsUser: 0
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: [ALL], add: [CHOWN, FOWNER, DAC_OVERRIDE] }
-          volumeMounts:
-            - { name: backups, mountPath: /claim }
-      containers:
-        - name: sftp
-          image: rclone/rclone:1.71
-          args:
-            - serve
-            - sftp
-            - /backups
-            - --addr=:2022
-            - --key=/keys/server-key
-            - --authorized-keys=/keys/client.pub
-            - --config=/dev/null
-          ports:
-            - { name: sftp, containerPort: 2022 }
-          readinessProbe:
-            tcpSocket: { port: sftp }
-          securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: [ALL] }
-          volumeMounts:
-            - { name: backups, mountPath: /backups, subPath: sure-full }
-            - { name: keys, mountPath: /keys, readOnly: true }
-      volumes:
-        - name: backups
-          persistentVolumeClaim: { claimName: sure-backups }
-        - name: keys
-          secret:
-            secretName: sure-backup-keys
-            items:
-              - { key: server-key, path: server-key }
-              - { key: client.pub, path: client.pub }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [sure-web]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sure-backup
+  namespace: finance
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: sure-backup}
+subjects:
+  - {kind: ServiceAccount, name: sure-backup, namespace: finance}
 ---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: sure-full-backup
+  name: sure-pg-dump
   namespace: finance
 spec:
   schedule: "0 3 * * *"
@@ -115,93 +56,59 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 2
-      activeDeadlineSeconds: 7200
       template:
         spec:
-          restartPolicy: Never
-          automountServiceAccountToken: false
-          securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            runAsNonRoot: true
-          initContainers:
-            - name: create
-              image: ghcr.io/aast12/homelab-sure
-              command: [sh, -ec]
-              args:
-                - |
-                  umask 077
-                  export POSTGRES_HOST="$DB_HOST" POSTGRES_PORT="$DB_PORT"
-                  /rails/bin/sure-backup create --scheduled
-                  set -- /stage/bundles/*/*/manifest.json
-                  test "$#" -eq 1 && test -f "$1" || exit 1
-                  bundle=$(dirname "$1")
-                  (cd "$bundle" && sha256sum -c SHA256SUMS)
-                  ruby /check/verify.rb "$bundle"
-                  tar -C "$bundle" -cf "/stage/sure-full-${JOB_NAME#sure-full-backup-}-$JOB_UID.tar" .
-              envFrom:
-                - configMapRef: { name: sure-config }
-              env:
-                - { name: BACKUP_DIR_IN_CONTAINER, value: /stage/bundles }
-                - name: POSTGRES_PASSWORD
-                  valueFrom: { secretKeyRef: { name: sure-secrets, key: POSTGRES_PASSWORD } }
-                - name: JOB_NAME
-                  valueFrom: { fieldRef: { fieldPath: "metadata.labels['batch.kubernetes.io/job-name']" } }
-                - name: JOB_UID
-                  valueFrom: { fieldRef: { fieldPath: "metadata.labels['batch.kubernetes.io/controller-uid']" } }
-              volumeMounts:
-                - { name: storage, mountPath: /rails/storage, readOnly: true }
-                - { name: stage, mountPath: /stage }
-                - { name: check, mountPath: /check, readOnly: true }
+          serviceAccountName: sure-backup
+          restartPolicy: OnFailure
+          # keep the backups on a different machine from the database and the
+          # uploads; the first run picks the node and the backup volume stays there
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchExpressions:
+                      - {key: app.kubernetes.io/name, operator: In, values: [sure-postgres, sure-web]}
+                  namespaces: [finance]
           containers:
-            - name: upload
-              image: rclone/rclone:1.71
-              command: [sh, -ec]
-              args:
+            - name: dump
+              image: postgres:17
+              command:
+                - bash
+                - -c
                 - |
-                  set -- /stage/sure-full-*.tar
-                  test "$#" -eq 1 && test -f "$1" || exit 1
-                  name=${1##*/}
-                  published=$(rclone lsf backup: --files-only --include "/$name")
-                  if [ "$published" != "$name" ]; then
-                    partial="backup:.$name.$(hostname).partial"
-                    rclone copyto --inplace "$1" "$partial"
-                    local_hash=$(sha256sum "$1")
-                    stored_hash=$(rclone hashsum sha256 --download "$partial")
-                    if [ "${local_hash%% *}" != "${stored_hash%% *}" ]; then
-                      echo 'Stored backup failed SHA-256 verification' >&2
-                      exit 1
-                    fi
-                    rclone moveto --ignore-existing "$partial" "backup:$name"
-                  fi
-                  rclone delete backup: --min-age 14d --include '/sure-full-*.tar' --include '/.sure-full-*.tar.*.partial'
-                  echo "Stored $name"
+                  set -euo pipefail
+                  FILE=/backups/sure-$(date +%F).sql.gz
+                  pg_dump -h sure-postgres -U "$POSTGRES_USER" "$POSTGRES_DB" | gzip > "$FILE"
+                  gzip -t "$FILE"
+                  find /backups -name '*.sql.gz' -mtime +14 -delete
+                  ls -lh /backups
               env:
-                - { name: RCLONE_CONFIG, value: /dev/null }
-                - { name: RCLONE_CONFIG_BACKUP_TYPE, value: sftp }
-                - { name: RCLONE_CONFIG_BACKUP_HOST, value: sure-backup-store }
-                - { name: RCLONE_CONFIG_BACKUP_PORT, value: "2022" }
-                - { name: RCLONE_CONFIG_BACKUP_USER, value: backup }
-                - { name: RCLONE_CONFIG_BACKUP_KEY_FILE, value: /keys/client-key }
-                - { name: RCLONE_CONFIG_BACKUP_KNOWN_HOSTS_FILE, value: /keys/known_hosts }
-                - { name: RCLONE_CONFIG_BACKUP_SHELL_TYPE, value: none }
-              securityContext:
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities: { drop: [ALL] }
+                - name: POSTGRES_USER
+                  valueFrom: { configMapKeyRef: { name: sure-config, key: POSTGRES_USER } }
+                - name: POSTGRES_DB
+                  valueFrom: { configMapKeyRef: { name: sure-config, key: POSTGRES_DB } }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: sure-db, key: POSTGRES_PASSWORD } }
               volumeMounts:
-                - { name: stage, mountPath: /stage, readOnly: true }
-                - { name: keys, mountPath: /keys, readOnly: true }
+                - { name: backups, mountPath: /backups }
+            - name: uploads
+              image: alpine/kubectl:1.37.2
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  FILE=/backups/sure-uploads-$(date +%F).tgz
+                  trap 'rm -f "$FILE.part"' EXIT
+                  kubectl -n finance exec deploy/sure-web -- tar -C /rails/storage -czf - . > "$FILE.part"
+                  gzip -t < "$FILE.part"
+                  tar -tzf "$FILE.part" > /dev/null
+                  mv "$FILE.part" "$FILE"
+                  find /backups -name 'sure-uploads-*' -mtime +14 -delete
+                  ls -lh /backups
+              volumeMounts:
+                - { name: backups, mountPath: /backups }
           volumes:
-            - name: storage
-              persistentVolumeClaim: { claimName: sure-storage, readOnly: true }
-            - name: stage
-              emptyDir: {}
-            - name: check
-              configMap: { name: sure-backup-verify }
-            - name: keys
-              secret:
-                secretName: sure-backup-keys
-                items:
-                  - { key: client-key, path: client-key }
-                  - { key: known_hosts, path: known_hosts }
+            - name: backups
+              persistentVolumeClaim: { claimName: sure-backups }

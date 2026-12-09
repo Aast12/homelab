@@ -10,18 +10,25 @@
 #   lab.sh apply [--strict] [app ...]
 #       Apply namespaces, infrastructure and the apps in k8s/apps (all of them,
 #       or the ones named). Anything whose secrets.env is missing or incomplete
-#       is skipped; --strict stops instead, before applying anything.
+#       is skipped, and so is an app that reads secrets from Infisical while
+#       infra/infisical-operator is not configured or Infisical has not yet
+#       provided them; --strict stops instead.
+#   lab.sh rotate-db <sure|windmill|litellm>
+#       Give the app's database a new random password and restart the app's
+#       workloads that read it.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 media_label=lab.alamst.me/media
 
 die() { echo "lab.sh: $*" >&2; exit 1; }
-usage() { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '2,18s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
 load_env() {
   [[ -f $here/cluster.env ]] || die "no k8s/cluster.env: copy k8s/cluster.env.example and fill it in"
   set -a; . "$here/cluster.env"; set +a
+  : "${INFISICAL_PROJECT_SLUG:=homelab}" "${INFISICAL_ENV:=prod}"
+  export INFISICAL_PROJECT_SLUG INFISICAL_ENV
 }
 need() { for v; do [[ -n ${!v:-} ]] || die "set $v in k8s/cluster.env"; done; }
 
@@ -87,39 +94,140 @@ cmd_node() {
 
 # ---------------------------------------------------------------- apply
 # A folder is configured when it needs no secrets.env, or every uncommented key
-# of its secrets.env.example has a value in secrets.env.
+# of its secrets.env.example has a value in secrets.env. One that syncs secrets
+# from Infisical also needs the operator's identity.
 missing_config() {
-  local dir=$1 key missing=()
+  local dir=$1 key missing=() why
+  if [[ -f $dir/infisical-secret.yaml ]]; then
+    why=$(missing_config "$here/infra/infisical-operator")
+    [[ -z $why ]] || { echo "infra/infisical-operator: $why"; return; }
+  fi
   [[ -f $dir/secrets.env.example ]] || return 0
   [[ -f $dir/secrets.env ]] || { echo "no secrets.env"; return; }
   while IFS= read -r key; do
     grep -qE "^$key=.+" "$dir/secrets.env" || missing+=("$key")
-  done < <(grep -oE '^[A-Z0-9_]+=' "$dir/secrets.env.example" | tr -d =)
+  done < <(grep -oE '^[A-Za-z0-9_]+=' "$dir/secrets.env.example" | tr -d =)
   ((${#missing[@]} == 0)) || echo "empty in secrets.env: ${missing[*]}"
 }
 
 # Values from cluster.env that manifests may use as ${NAME}.
-subst_vars() { grep -oE '^[A-Z0-9_]+=' "$here/cluster.env" | grep -v K3S_TOKEN | sed 's/^/$/; s/=$//' | tr '\n' ' '; }
+subst_vars() {
+  grep -oE '^[A-Z0-9_]+=' "$here/cluster.env" | grep -v K3S_TOKEN | sed 's/^/$/; s/=$//' | tr '\n' ' '
+  echo '$INFISICAL_PROJECT_SLUG $INFISICAL_ENV'
+}
 
-apply_dir() {
-  local dir=$1 out tries=0
-  if [[ $dir == "$here/apps/sure" && ${SURE_BACKUP_SEPARATE_VOLUME:-false} == true ]]; then
-    dir="$here/overlays/sure-offnode"
+# Where an app's database runs: sets ns, sts (its StatefulSet) and rollouts (the
+# workloads that read its password) in the caller. Fails for an app without one.
+db_of() {
+  case $1 in
+    sure) ns=finance sts=sure-postgres rollouts="deploy/sure-web deploy/sure-worker" ;;
+    windmill) ns=windmill sts=windmill-postgres rollouts="deploy/windmill-app deploy/windmill-workers-default" ;;
+    litellm) ns=litellm sts=postgres rollouts="deploy/litellm-proxy-backend deploy/litellm-proxy-gateway" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Stores the password on stdin as the secret <app>-db in namespace $2; $3 is
+# create or replace.
+store_db_password() {
+  kubectl -n "$2" create secret generic "$1-db" --from-literal=POSTGRES_USER="$1" \
+    --from-file=POSTGRES_PASSWORD=/dev/stdin --dry-run=client -o yaml | kubectl "$3" -f - >/dev/null
+}
+
+# An app's database password is made here once, at random, and never changed.
+# An install that predates this keeps the password its running database uses.
+ensure_db_password() {
+  local app=$1 ns sts rollouts old pw
+  db_of "$app" || return 0
+  [[ -z $(kubectl -n "$ns" get secret "$app-db" --ignore-not-found -o name) ]] || return 0
+  old=$(kubectl -n "$ns" get statefulset "$sts" --ignore-not-found -o \
+    jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="POSTGRES_PASSWORD")].valueFrom.secretKeyRef.name}')
+  if [[ -n $old ]]; then
+    pw=$(kubectl -n "$ns" get secret "$old" -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d) ||
+      die "cannot read the database password of $sts from secret $old"
+  else
+    pw=$(openssl rand -hex 24)
   fi
-  # A Job can't be changed in place, so Jobs labelled run-on-apply are deleted
-  # and created again: they run on every apply, and a finished one stays (with
-  # its log) until the next.
-  kubectl kustomize "$dir" | envsubst "$(subst_vars)" \
-    | kubectl delete -f - -l lab.alamst.me/run-on-apply=true --ignore-not-found --wait >/dev/null 2>&1 || true
-  # cert-manager installs its own resource types; the first apply can race it
-  until out=$(kubectl kustomize "$dir" | envsubst "$(subst_vars)" | kubectl apply -f - 2>&1); do
-    if grep -q 'ensure CRDs are installed' <<<"$out" && ((tries++ < 30)); then
-      echo "  waiting for resource types to be installed..."; sleep 10
+  [[ -n $pw ]] || die "empty database password for $sts"
+  printf %s "$pw" | store_db_password "$app" "$ns" create
+  echo "  created secret $app-db"
+}
+
+# Gives an app's database a new password. The database changes first, so a
+# failure there leaves everything as it was; the app's workloads read the new
+# secret when they restart.
+cmd_rotate_db() {
+  local app=${1:-} ns sts rollouts pw w
+  db_of "$app" || usage
+  pw=$(openssl rand -hex 24)
+  printf "ALTER USER CURRENT_USER PASSWORD '%s';\n" "$pw" |
+    kubectl -n "$ns" exec -i "sts/$sts" -- sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres' >/dev/null ||
+    die "could not change the password in $sts; nothing was changed"
+  printf %s "$pw" | store_db_password "$app" "$ns" replace ||
+    die "the password in $sts changed but secret $app-db did not: run rotate-db $app again"
+  for w in $rollouts; do kubectl -n "$ns" rollout restart "$w"; done
+  for w in $rollouts; do kubectl -n "$ns" rollout status "$w" --timeout=10m; done
+}
+
+# Applies the manifest on stdin. cert-manager and the Infisical operator install
+# their own resource types; the first apply can race them.
+apply_manifest() {
+  local manifest out tries=0
+  manifest=$(cat)
+  until out=$(kubectl apply -f - <<<"$manifest" 2>&1); do
+    if grep -qE 'ensure CRDs are installed|could not find the requested resource' <<<"$out" && ((tries++ < 30)); then
+      echo "  waiting for resource types to be installed..." >&2; sleep 10
     else
       echo "$out" >&2; return 1
     fi
   done
   echo "$out" | sed 's/^/  /'
+}
+
+apply_dir() {
+  local dir=$1
+  # A Job can't be changed in place, so Jobs labelled run-on-apply are deleted
+  # and created again: they run on every apply, and a finished one stays (with
+  # its log) until the next.
+  kubectl kustomize "$dir" | envsubst "$(subst_vars)" \
+    | kubectl delete -f - -l lab.alamst.me/run-on-apply=true --ignore-not-found --wait >/dev/null 2>&1 || true
+  kubectl kustomize "$dir" | envsubst "$(subst_vars)" | apply_manifest
+}
+
+# An app's pods are recreated by every apply, so one that reads a Secret from
+# Infisical must not be applied before it is there. Applies the folder's
+# infisical-secret.yaml alone and waits up to two minutes for the Secrets it
+# targets to hold every key listed in its lab.alamst.me/required-keys
+# annotation. When they do not, prints why and fails.
+await_synced_secrets() {
+  local manifest keys targets target key value missing deadline=$((SECONDS + 120))
+  manifest=$(envsubst "$(subst_vars)" < "$1/infisical-secret.yaml")
+  apply_manifest <<<"$manifest" >/dev/null || { echo "its infisical-secret.yaml did not apply"; return 1; }
+  while :; do
+    missing=() targets=
+    if keys=$(kubectl get -f - --request-timeout=10s -o jsonpath='{.items[0].metadata.annotations.lab\.alamst\.me/required-keys}' <<<"$manifest") &&
+      targets=$(kubectl get -f - --request-timeout=10s -o jsonpath='{range .items[0].spec.targets[*]}{.namespace}/{.name}{" "}{end}' <<<"$manifest") &&
+      [[ -n ${targets// } ]]; then
+      [[ -n $keys ]] || { echo "its infisical-secret.yaml lists no required-keys"; return 1; }
+    else
+      targets= missing=("the Secrets its infisical-secret.yaml targets")
+    fi
+    for target in $targets; do
+      for key in $keys; do
+        value=$(kubectl -n "${target%/*}" get secret "${target#*/}" --request-timeout=10s -o jsonpath="{.data.$key}" 2>/dev/null) &&
+          [[ -n $value ]] || missing+=("${target#*/}/$key")
+      done
+    done
+    ((${#missing[@]} == 0)) && return 0
+    ((SECONDS < deadline)) || { echo "Infisical has not provided ${missing[*]}"; return 1; }
+    sleep 5
+  done
+}
+
+# Makes a random secret the first time; later applies leave it as it is.
+generate_secret() {
+  kubectl -n "$1" get secret "$2" >/dev/null 2>&1 ||
+    kubectl -n "$1" create secret generic "$2" --from-literal="$3=$(openssl rand -hex 32)"
 }
 
 cmd_apply() {
@@ -136,7 +244,7 @@ cmd_apply() {
     for a in "$here"/apps/*/; do apps+=("$(basename "$a")"); done
   fi
 
-  local dirs=(namespaces infra/kube-vip infra/media-library infra/cert-manager infra/dashboard-reader)
+  local dirs=(namespaces infra/kube-vip infra/media-library infra/cert-manager infra/infisical-operator infra/dashboard-reader)
   for a in "${apps[@]}"; do dirs+=("apps/$a"); done
 
   local todo=() skipped=() d why
@@ -149,7 +257,16 @@ cmd_apply() {
     die "nothing applied (--strict)"
   fi
 
-  for d in "${todo[@]}"; do echo "applying $d"; apply_dir "$here/$d"; done
+  for d in "${todo[@]}"; do
+    echo "applying $d"
+    if [[ -f $here/$d/infisical-secret.yaml ]] && ! why=$(await_synced_secrets "$here/$d"); then
+      $strict && die "$d: $why"
+      echo "  skipped: $why"; skipped+=("$d ($why)"); continue
+    fi
+    ensure_db_password "${d#apps/}"
+    if [[ $d == apps/windmill ]]; then generate_secret windmill windmill-superadmin SUPERADMIN_SECRET; fi
+    apply_dir "$here/$d"
+  done
   if ((${#skipped[@]})); then
     echo "skipped, not configured:"; printf '  %s\n' "${skipped[@]}"
   fi
@@ -158,5 +275,6 @@ cmd_apply() {
 case ${1:-} in
   node) shift; cmd_node "$@" ;;
   apply) shift; cmd_apply "$@" ;;
+  rotate-db) shift; cmd_rotate_db "$@" ;;
   *) usage ;;
 esac
