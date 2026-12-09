@@ -17,12 +17,17 @@ SCRIPT = "f/banks/nubank"
 VARIABLES = {"sure_api_key": "SURE_API_KEY", "nubank_debit": "NUBANK_DEBIT", "nubank_credit": "NUBANK_CREDIT"}
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
 def call(method: str, path: str, body: dict | None = None) -> tuple[int, str]:
     req = urllib.request.Request(
         API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": "Bearer " + os.environ["SUPERADMIN_SECRET"], "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
@@ -34,6 +39,20 @@ def must(method: str, path: str, body: dict | None = None) -> str:
         sys.exit(f"{method} {path}: HTTP {status} {text[:200]}")
     return text
 
+
+def account(env: str, *fields: str) -> None:
+    try:
+        data = json.loads(os.environ[env])
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not all(isinstance(data.get(f), str) and data[f].strip() for f in fields):
+        sys.exit(f"{env} must be a JSON object with {', '.join(fields)}")
+
+
+if not os.environ["SURE_API_KEY"].strip():
+    sys.exit("SURE_API_KEY is empty")
+account("NUBANK_DEBIT", "statement_ref", "sure_account_id")
+account("NUBANK_CREDIT", "statement_ref", "sure_account_id", "primary_holder")
 
 deadline = time.monotonic() + 900
 while True:
@@ -54,9 +73,6 @@ if must("GET", f"{w}/folders/exists/banks") != "true":
     must("POST", f"{w}/folders/create", {"name": "banks"})
 
 for name, env in VARIABLES.items():
-    if env not in os.environ:
-        print(f"{env} is not in the nubank-import Secret: f/banks/{name} left as it is")
-        continue
     if must("GET", f"{w}/variables/exists/f/banks/{name}") == "true":
         must("POST", f"{w}/variables/update/f/banks/{name}", {"value": os.environ[env], "is_secret": True})
     else:
@@ -72,6 +88,8 @@ wanted = {
     "visible_to_runner_only": True,
 }
 status, text = call("GET", f"{w}/scripts/get/p/{SCRIPT}")
+if status not in (200, 404):
+    sys.exit(f"GET {w}/scripts/get/p/{SCRIPT}: HTTP {status} {text[:200]}")
 current = json.loads(text) if status == 200 else {}
 if all(current.get(k) == v for k, v in wanted.items()):
     print(f"{SCRIPT} is up to date")

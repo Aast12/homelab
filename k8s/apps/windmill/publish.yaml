@@ -7,6 +7,7 @@ metadata:
     lab.alamst.me/run-on-apply: "true"
 spec:
   backoffLimit: 6
+  activeDeadlineSeconds: 1200
   template:
     spec:
       restartPolicy: OnFailure
@@ -23,8 +24,12 @@ spec:
             - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
             - name: SUPERADMIN_SECRET
               valueFrom: { secretKeyRef: { name: windmill-superadmin, key: SUPERADMIN_SECRET } }
-          envFrom:
-            - secretRef: { name: nubank-import, optional: true }
+            - name: SURE_API_KEY
+              valueFrom: { secretKeyRef: { name: nubank-import, key: SURE_API_KEY } }
+            - name: NUBANK_DEBIT
+              valueFrom: { secretKeyRef: { name: nubank-import, key: NUBANK_DEBIT } }
+            - name: NUBANK_CREDIT
+              valueFrom: { secretKeyRef: { name: nubank-import, key: NUBANK_CREDIT } }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits:   { memory: 128Mi }
