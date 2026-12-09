@@ -41,7 +41,7 @@ spec:
       envSecrets: [litellm-keys]
       gatewayUrl: https://litellm-api.lab.alamst.me
       hpa: {enabled: false}
-      deploymentAnnotations: {lab.alamst.me/releases: none}
+      deploymentAnnotations: {lab.alamst.me/releases: none, secrets.infisical.com/auto-reload: "true"}
       resources: &serverResources
         requests: {cpu: 200m, memory: 1152Mi}
         limits: {memory: 2Gi}
@@ -49,7 +49,7 @@ spec:
       envSecrets: [litellm-keys]
       hpa: {enabled: false}
       # The gateway stands for the image all three components run.
-      deploymentAnnotations: {lab.alamst.me/releases: gateway=BerriAI/litellm}
+      deploymentAnnotations: {lab.alamst.me/releases: gateway=BerriAI/litellm, secrets.infisical.com/auto-reload: "true"}
       resources: *serverResources
       config:
         proxy_config:
