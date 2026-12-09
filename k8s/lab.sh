@@ -13,13 +13,16 @@
 #       is skipped, and so is an app that reads secrets from Infisical while
 #       infra/infisical-operator is not configured or Infisical has not yet
 #       provided them; --strict stops instead.
+#   lab.sh rotate-db <sure|windmill|litellm>
+#       Give the app's database a new random password and restart the app's
+#       workloads that read it.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 media_label=lab.alamst.me/media
 
 die() { echo "lab.sh: $*" >&2; exit 1; }
-usage() { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '2,18s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
 load_env() {
   [[ -f $here/cluster.env ]] || die "no k8s/cluster.env: copy k8s/cluster.env.example and fill it in"
@@ -113,16 +116,29 @@ subst_vars() {
   echo '$INFISICAL_PROJECT_SLUG $INFISICAL_ENV'
 }
 
+# Where an app's database runs: sets ns, sts (its StatefulSet) and rollouts (the
+# workloads that read its password) in the caller. Fails for an app without one.
+db_of() {
+  case $1 in
+    sure) ns=finance sts=sure-postgres rollouts="deploy/sure-web deploy/sure-worker" ;;
+    windmill) ns=windmill sts=windmill-postgres rollouts="deploy/windmill-app deploy/windmill-workers-default" ;;
+    litellm) ns=litellm sts=postgres rollouts="deploy/litellm-proxy-backend deploy/litellm-proxy-gateway" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Stores the password on stdin as the secret <app>-db in namespace $2; $3 is
+# create or replace.
+store_db_password() {
+  kubectl -n "$2" create secret generic "$1-db" --from-literal=POSTGRES_USER="$1" \
+    --from-file=POSTGRES_PASSWORD=/dev/stdin --dry-run=client -o yaml | kubectl "$3" -f - >/dev/null
+}
+
 # An app's database password is made here once, at random, and never changed.
 # An install that predates this keeps the password its running database uses.
 ensure_db_password() {
-  local app=$1 ns sts old pw
-  case $app in
-    sure) ns=finance sts=sure-postgres ;;
-    windmill) ns=windmill sts=windmill-postgres ;;
-    litellm) ns=litellm sts=postgres ;;
-    *) return 0 ;;
-  esac
+  local app=$1 ns sts rollouts old pw
+  db_of "$app" || return 0
   [[ -z $(kubectl -n "$ns" get secret "$app-db" --ignore-not-found -o name) ]] || return 0
   old=$(kubectl -n "$ns" get statefulset "$sts" --ignore-not-found -o \
     jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="POSTGRES_PASSWORD")].valueFrom.secretKeyRef.name}')
@@ -133,9 +149,24 @@ ensure_db_password() {
     pw=$(openssl rand -hex 24)
   fi
   [[ -n $pw ]] || die "empty database password for $sts"
-  printf %s "$pw" | kubectl -n "$ns" create secret generic "$app-db" \
-    --from-literal=POSTGRES_USER="$app" --from-file=POSTGRES_PASSWORD=/dev/stdin >/dev/null
+  printf %s "$pw" | store_db_password "$app" "$ns" create
   echo "  created secret $app-db"
+}
+
+# Gives an app's database a new password. The database changes first, so a
+# failure there leaves everything as it was; the app's workloads read the new
+# secret when they restart.
+cmd_rotate_db() {
+  local app=${1:-} ns sts rollouts pw w
+  db_of "$app" || usage
+  pw=$(openssl rand -hex 24)
+  printf "ALTER USER CURRENT_USER PASSWORD '%s';\n" "$pw" |
+    kubectl -n "$ns" exec -i "sts/$sts" -- sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres' >/dev/null ||
+    die "could not change the password in $sts; nothing was changed"
+  printf %s "$pw" | store_db_password "$app" "$ns" replace ||
+    die "the password in $sts changed but secret $app-db did not: run rotate-db $app again"
+  for w in $rollouts; do kubectl -n "$ns" rollout restart "$w"; done
+  for w in $rollouts; do kubectl -n "$ns" rollout status "$w" --timeout=10m; done
 }
 
 # Applies the manifest on stdin. cert-manager and the Infisical operator install
@@ -244,5 +275,6 @@ cmd_apply() {
 case ${1:-} in
   node) shift; cmd_node "$@" ;;
   apply) shift; cmd_apply "$@" ;;
+  rotate-db) shift; cmd_rotate_db "$@" ;;
   *) usage ;;
 esac

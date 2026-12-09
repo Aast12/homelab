@@ -67,8 +67,8 @@ k8s/lab.sh apply --strict     # stop if anything is not configured
 ```
 
 `apply` creates the namespaces and infrastructure first and is safe to re-run after any change.
-It creates each app's database password once and never changes it. An app is skipped until its
-inputs exist:
+It creates each app's database password once and never changes it; to change one, run
+`k8s/lab.sh rotate-db <sure|windmill|litellm>`. An app is skipped until its inputs exist:
 
 | Input | Needed by |
 |---|---|
