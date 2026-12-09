@@ -31,11 +31,9 @@ jobs:
           owner=$(printf %s "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           image="ghcr.io/$owner/homelab-sure"
           ref="$image:$(tr -d '[:space:]' < images/sure/TAG)"
-          fixture=$(mktemp -d)
-          cp -R k8s/apps/sure "$fixture/sure"
-          kubectl kustomize "$fixture/sure" > "$fixture/rendered.yaml"
+          rendered=$(kubectl kustomize k8s/apps/sure)
           check_image() {
-            actual=$(yq -r "$2" "$fixture/rendered.yaml")
+            actual=$(yq -r "$2" <<<"$rendered")
             if [[ "$actual" != "$ref" ]]; then
               echo "::error::$1 must run $ref (found '$actual')"
               exit 1
