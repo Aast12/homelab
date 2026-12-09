@@ -122,6 +122,12 @@ apply_dir() {
   echo "$out" | sed 's/^/  /'
 }
 
+# Makes a random secret the first time; later applies leave it as it is.
+generate_secret() {
+  kubectl -n "$1" get secret "$2" >/dev/null 2>&1 ||
+    kubectl -n "$1" create secret generic "$2" --from-literal="$3=$(openssl rand -hex 32)"
+}
+
 cmd_apply() {
   local strict=false apps=() a
   for a in "$@"; do
@@ -149,7 +155,11 @@ cmd_apply() {
     die "nothing applied (--strict)"
   fi
 
-  for d in "${todo[@]}"; do echo "applying $d"; apply_dir "$here/$d"; done
+  for d in "${todo[@]}"; do
+    echo "applying $d"
+    if [[ $d == apps/windmill ]]; then generate_secret windmill windmill-superadmin SUPERADMIN_SECRET; fi
+    apply_dir "$here/$d"
+  done
   if ((${#skipped[@]})); then
     echo "skipped, not configured:"; printf '  %s\n' "${skipped[@]}"
   fi
