@@ -90,7 +90,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         deadline = time.monotonic() + WAIT_SECONDS
-        url = urllib.parse.urlsplit(self.path)
+        try:
+            url = urllib.parse.urlsplit(self.path)
+        except ValueError:
+            return self.reply(404, "not found")
         if url.path != "/import":
             return self.reply(404, "not found")
         token = secret("UPLOAD_TOKEN")

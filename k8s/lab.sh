@@ -169,19 +169,22 @@ apply_dir() {
 # targets to hold every key listed in its lab.alamst.me/required-keys
 # annotation. When they do not, prints why and fails.
 await_synced_secrets() {
-  local manifest keys target key missing deadline=$((SECONDS + 120))
+  local manifest keys targets target key value missing deadline=$((SECONDS + 120))
   manifest=$(envsubst "$(subst_vars)" < "$1/infisical-secret.yaml")
   apply_manifest <<<"$manifest" >/dev/null || { echo "its infisical-secret.yaml did not apply"; return 1; }
-  keys=$(kubectl get -f - -o jsonpath='{.items[0].metadata.annotations.lab\.alamst\.me/required-keys}' <<<"$manifest")
+  keys=$(kubectl get -f - --request-timeout=10s -o jsonpath='{.items[0].metadata.annotations.lab\.alamst\.me/required-keys}' <<<"$manifest") ||
+    { echo "cannot read its infisical-secret.yaml back"; return 1; }
   [[ -n $keys ]] || { echo "its infisical-secret.yaml lists no required-keys"; return 1; }
+  targets=$(kubectl get -f - --request-timeout=10s -o jsonpath='{range .items[0].spec.targets[*]}{.namespace}/{.name}{" "}{end}' <<<"$manifest") &&
+    [[ -n ${targets// } ]] || { echo "cannot read the Secrets its infisical-secret.yaml targets"; return 1; }
   while :; do
     missing=()
-    while read -r target; do
+    for target in $targets; do
       for key in $keys; do
-        [[ -n $(kubectl -n "${target%/*}" get secret "${target#*/}" -o jsonpath="{.data.$key}" 2>/dev/null) ]] ||
-          missing+=("${target#*/}/$key")
+        value=$(kubectl -n "${target%/*}" get secret "${target#*/}" --request-timeout=10s -o jsonpath="{.data.$key}" 2>/dev/null) &&
+          [[ -n $value ]] || missing+=("${target#*/}/$key")
       done
-    done < <(kubectl get -f - -o jsonpath='{range .items[0].spec.targets[*]}{.namespace}/{.name}{"\n"}{end}' <<<"$manifest")
+    done
     ((${#missing[@]} == 0)) && return 0
     ((SECONDS < deadline)) || { echo "Infisical has not provided ${missing[*]}"; return 1; }
     sleep 5

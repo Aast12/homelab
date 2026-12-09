@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unittest
 import unittest.mock
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 spec = importlib.util.spec_from_file_location(
@@ -22,7 +23,7 @@ spec.loader.exec_module(up)
 
 PDF = b"%PDF-1.4 statement"
 ADMIN = "admin-secret"
-JOB = "job-1"
+JOB = uuid.uuid4().hex
 SUBMIT = "/api/w/homelab/jobs/run/p/f/banks/nubank"
 POLL = f"/api/w/homelab/jobs_u/completed/get_result_maybe/{JOB}"
 DONE = {"started": True, "success": True, "completed": True, "result": "imported\n"}
