@@ -126,7 +126,10 @@ else:
 status, text = kube("GET", "/" + TOKEN_SECRET)
 if status not in (200, 404):
     sys.exit(f"GET secret {TOKEN_SECRET}: HTTP {status} {text[:200]}")
-token = base64.b64decode(json.loads(text).get("data", {}).get("WINDMILL_TOKEN", "")).decode() if status == 200 else ""
+try:
+    token = base64.b64decode(json.loads(text).get("data", {}).get("WINDMILL_TOKEN", ""), validate=True).decode() if status == 200 else ""
+except ValueError:
+    token = ""
 if token and can_run_script(token):
     print(f"{TOKEN_SECRET} holds a working token")
 else:
