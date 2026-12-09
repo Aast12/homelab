@@ -144,7 +144,7 @@ spec:
               env:
                 - { name: BACKUP_DIR_IN_CONTAINER, value: /stage/bundles }
                 - name: POSTGRES_PASSWORD
-                  valueFrom: { secretKeyRef: { name: sure-secrets, key: POSTGRES_PASSWORD } }
+                  valueFrom: { secretKeyRef: { name: sure-db, key: POSTGRES_PASSWORD } }
                 - name: JOB_NAME
                   valueFrom: { fieldRef: { fieldPath: "metadata.labels['batch.kubernetes.io/job-name']" } }
                 - name: JOB_UID

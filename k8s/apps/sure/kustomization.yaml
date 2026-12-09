@@ -7,10 +7,7 @@ resources:
   - 40-app.yaml
   - 50-backup.yaml
   - 60-ingress.yaml
-secretGenerator:
-  - name: sure-secrets
-    namespace: finance
-    envs: [secrets.env]
+  - infisical-secret.yaml
 configMapGenerator:
   - name: sure-backup-verify
     namespace: finance

@@ -4,7 +4,7 @@ The official Helm chart runs the Community server and worker in namespace `windm
 
 ### Deploy Windmill
 
-1. Start in `~/projs/homelab` at the clean revision verified on remote main. For a new database, set `POSTGRES_PASSWORD` in the private file `k8s/apps/windmill/secrets.env`. Generate a password with `openssl rand -hex 32` and save a private backup. For an existing database, keep the current password. You can remove the old `DATABASE_URL` line.
+1. Start in `~/projs/homelab` at the clean revision verified on remote main, with the [Infisical operator set up](../../../README.md#secrets-from-infisical). `lab.sh` creates the database password in the cluster (`windmill-db`) and keeps an existing database's password; nothing to fill in here.
 
 2. Install Windmill and its HTTPS ingress from the main workspace.
 

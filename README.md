@@ -111,8 +111,9 @@ Steps 2 and 3 run once per machine; machines already in the cluster don't need t
    k8s/lab.sh node agent [--media] <user@worker-node>
    ```
 
-Fill in the `secrets.env` of every folder you want running (copy its `secrets.env.example`; the
-comments say where each value comes from), then deploy:
+Fill in the `secrets.env` of every folder you want running that has a `secrets.env.example` (the
+comments say where each value comes from). Sure, Windmill and LiteLLM need none: their secrets come
+from [Infisical](#secrets-from-infisical). Then deploy:
 
 ```bash
 k8s/lab.sh apply              # everything that is configured; prints what it skipped
@@ -126,15 +127,16 @@ k8s/lab.sh apply --strict     # everything, or stop if anything is not configure
 |---|---|---|---|
 | `k8s/infra/kube-vip` | The cluster's floating address | `kube-system` | no |
 | `k8s/infra/cert-manager` | Wildcard certificate for the domain | `cert-manager` | Cloudflare token |
+| `k8s/infra/infisical-operator` | Copies secrets from [Infisical](#secrets-from-infisical) into the apps' namespaces | `infisical-operator` | Infisical machine identity |
 | `k8s/infra/media-library` | The library on the media nodes | `media` | no |
 | `k8s/infra/dashboard-reader` | The [dashboard](#the-dashboard)'s read-only account | `dashboard` | no |
 | `k8s/apps/jellyfin` | Jellyfin | `media` | no |
 | `k8s/apps/audiobookshelf` | Audiobookshelf | `media` | no |
 | `k8s/apps/arr` | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and nzbget behind a VPN, configured by Windmill | `media` | one login, API keys, Proton VPN key |
-| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with [nightly backups of its database and uploaded files](k8s/apps/sure/README.md) | `finance` | app secrets |
-| `k8s/apps/windmill` | Shared workflow server, workers and PostgreSQL job queue | `windmill` | PostgreSQL credentials |
+| `k8s/apps/sure` | Sure ([the homelab image](#the-sure-image)), with [nightly backups of its database and uploaded files](k8s/apps/sure/README.md) | `finance` | no (Infisical) |
+| `k8s/apps/windmill` | Shared workflow server, workers and PostgreSQL job queue | `windmill` | no (Infisical) |
 | `k8s/apps/syncfy-bridge` | Feeds the American Express card from Syncfy to Sure | `finance` | Syncfy API key and user, bridge token |
-| `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | gateway and database credentials |
+| `k8s/apps/litellm` | [LiteLLM model gateway](#litellm-model-gateway) | `litellm` | no (Infisical) |
 | `k8s/apps/infisical` | [Infisical secrets manager](#infisical-secrets-manager) | `infisical` | app keys and passwords for Postgres and Redis |
 | `k8s/apps/nod` | Private routing to host-native Nod; installation uses `host/nod/nod.sh` | `nod` | no |
 
@@ -198,7 +200,7 @@ app=k8s/apps/infisical
 ```
 
 Fill the empty values using the example's comments. Keep a secure copy of `ENCRYPTION_KEY`
-outside the cluster. Restrict ingress access to the operator before applying: the first user
+outside the cluster. Infisical's own keys stay here; it cannot hold its own. Restrict ingress access to the operator before applying: the first user
 to sign up becomes the instance administrator.
 
 ```bash
@@ -213,10 +215,47 @@ and test restoring it with the original encryption key. If startup fails after a
 restore the original credentials and reapply; don't delete the PVC or regenerate the
 key. Changing `POSTGRES_PASSWORD` in the env file does not change an initialized database.
 
+## Secrets from Infisical
+
+Sure, Windmill and LiteLLM read their keys from the Infisical above, through its Kubernetes
+operator (`k8s/infra/infisical-operator`), which copies a folder of Infisical secrets into a
+Kubernetes Secret every minute. Their database passwords are never written down: `k8s/lab.sh apply`
+creates each in the cluster once (`sure-db`, `windmill-db`, `litellm-db`) and never changes it. An
+install that already runs a database keeps the password that database uses.
+
+Set up once, after `k8s/lab.sh apply infisical` and your first sign-in:
+
+1. Create a project named `homelab` with the default environments. Its slug (Project Settings)
+   and the environment that holds the secrets are `INFISICAL_PROJECT_SLUG=homelab` and
+   `INFISICAL_ENV=prod` in `k8s/cluster.env`; set them only if yours differ.
+2. In `prod`, create the folders and secrets below (Secrets → Add Folder, then Add Secret).
+3. In the organization, Access Control → Machine Identities → Create: name `k3s`, role
+   `No Access`. On its page, Universal Auth → Add Client Secret. Copy the client ID and the
+   client secret.
+4. In the project, Access Control → Machine Identities → Add Machine Identity to Project → Assign
+   Existing: `k3s` with the role `Viewer`.
+5. Copy `k8s/infra/infisical-operator/secrets.env.example` to `secrets.env` and fill in the client ID
+   and client secret.
+6. `k8s/lab.sh apply`. Apps that need the operator are skipped until step 5 is done.
+
+| Folder | Secret | Value |
+|---|---|---|
+| `/sure` | `SECRET_KEY_BASE` | `openssl rand -hex 64`. Sure encrypts its data with it: never change it |
+| `/litellm` | `LITELLM_MASTER_KEY` | `sk-` and `openssl rand -hex 32`; the dashboard login |
+| `/litellm` | `LITELLM_SALT_KEY` | `openssl rand -hex 32`. Never change it |
+| `/nubank` | `UPLOAD_TOKEN`, `SURE_API_KEY`, `NUBANK_DEBIT`, `NUBANK_CREDIT` | the Nubank import's values, synced as the Secret `nubank-import` in `windmill` |
+
+On an existing install, copy `SECRET_KEY_BASE`, `LITELLM_MASTER_KEY`, `LITELLM_SALT_KEY` and the
+Nubank values from the old `secrets.env` files and cluster Secrets into Infisical exactly as they
+are, before applying. Add a model provider's API key to the `/litellm` folder (for example
+`ANTHROPIC_API_KEY`) only if a model in the LiteLLM dashboard refers to it by environment
+variable; every secret in a folder reaches the app. A changed value reaches the app's pods when
+they restart.
+
 ## LiteLLM model gateway
 
 Sign in to the [dashboard](https://litellm.lab.alamst.me) as `admin` with
-`LITELLM_MASTER_KEY`. Add models under **Models + Endpoints** and create a virtual key for Nod.
+`LITELLM_MASTER_KEY` (from [Infisical](#secrets-from-infisical)). Add models under **Models + Endpoints** and create a virtual key for Nod.
 
 In Nod, add an **OpenAI-compatible** connection with the base URL
 `https://litellm-api.lab.alamst.me/v1` and that virtual key.

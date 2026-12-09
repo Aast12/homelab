@@ -10,18 +10,22 @@
 #   lab.sh apply [--strict] [app ...]
 #       Apply namespaces, infrastructure and the apps in k8s/apps (all of them,
 #       or the ones named). Anything whose secrets.env is missing or incomplete
-#       is skipped; --strict stops instead, before applying anything.
+#       is skipped, and so is an app that reads secrets from Infisical while
+#       infra/infisical-operator is not configured; --strict stops instead,
+#       before applying anything.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 media_label=lab.alamst.me/media
 
 die() { echo "lab.sh: $*" >&2; exit 1; }
-usage() { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
 load_env() {
   [[ -f $here/cluster.env ]] || die "no k8s/cluster.env: copy k8s/cluster.env.example and fill it in"
   set -a; . "$here/cluster.env"; set +a
+  : "${INFISICAL_PROJECT_SLUG:=homelab}" "${INFISICAL_ENV:=prod}"
+  export INFISICAL_PROJECT_SLUG INFISICAL_ENV
 }
 need() { for v; do [[ -n ${!v:-} ]] || die "set $v in k8s/cluster.env"; done; }
 
@@ -87,19 +91,52 @@ cmd_node() {
 
 # ---------------------------------------------------------------- apply
 # A folder is configured when it needs no secrets.env, or every uncommented key
-# of its secrets.env.example has a value in secrets.env.
+# of its secrets.env.example has a value in secrets.env. One that syncs secrets
+# from Infisical also needs the operator's identity.
 missing_config() {
-  local dir=$1 key missing=()
+  local dir=$1 key missing=() why
+  if [[ -f $dir/infisical-secret.yaml ]]; then
+    why=$(missing_config "$here/infra/infisical-operator")
+    [[ -z $why ]] || { echo "infra/infisical-operator: $why"; return; }
+  fi
   [[ -f $dir/secrets.env.example ]] || return 0
   [[ -f $dir/secrets.env ]] || { echo "no secrets.env"; return; }
   while IFS= read -r key; do
     grep -qE "^$key=.+" "$dir/secrets.env" || missing+=("$key")
-  done < <(grep -oE '^[A-Z0-9_]+=' "$dir/secrets.env.example" | tr -d =)
+  done < <(grep -oE '^[A-Za-z0-9_]+=' "$dir/secrets.env.example" | tr -d =)
   ((${#missing[@]} == 0)) || echo "empty in secrets.env: ${missing[*]}"
 }
 
 # Values from cluster.env that manifests may use as ${NAME}.
-subst_vars() { grep -oE '^[A-Z0-9_]+=' "$here/cluster.env" | grep -v K3S_TOKEN | sed 's/^/$/; s/=$//' | tr '\n' ' '; }
+subst_vars() {
+  grep -oE '^[A-Z0-9_]+=' "$here/cluster.env" | grep -v K3S_TOKEN | sed 's/^/$/; s/=$//' | tr '\n' ' '
+  echo '$INFISICAL_PROJECT_SLUG $INFISICAL_ENV'
+}
+
+# An app's database password is made here once, at random, and never changed.
+# An install that predates this keeps the password its running database uses.
+ensure_db_password() {
+  local app=$1 ns sts old pw
+  case $app in
+    sure) ns=finance sts=sure-postgres ;;
+    windmill) ns=windmill sts=windmill-postgres ;;
+    litellm) ns=litellm sts=postgres ;;
+    *) return 0 ;;
+  esac
+  [[ -z $(kubectl -n "$ns" get secret "$app-db" --ignore-not-found -o name) ]] || return 0
+  old=$(kubectl -n "$ns" get statefulset "$sts" --ignore-not-found -o \
+    jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="POSTGRES_PASSWORD")].valueFrom.secretKeyRef.name}')
+  if [[ -n $old ]]; then
+    pw=$(kubectl -n "$ns" get secret "$old" -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d) ||
+      die "cannot read the database password of $sts from secret $old"
+  else
+    pw=$(openssl rand -hex 24)
+  fi
+  [[ -n $pw ]] || die "empty database password for $sts"
+  printf %s "$pw" | kubectl -n "$ns" create secret generic "$app-db" \
+    --from-literal=POSTGRES_USER="$app" --from-file=POSTGRES_PASSWORD=/dev/stdin >/dev/null
+  echo "  created secret $app-db"
+}
 
 apply_dir() {
   local dir=$1 out tries=0
@@ -113,7 +150,7 @@ apply_dir() {
     | kubectl delete -f - -l lab.alamst.me/run-on-apply=true --ignore-not-found --wait >/dev/null 2>&1 || true
   # cert-manager installs its own resource types; the first apply can race it
   until out=$(kubectl kustomize "$dir" | envsubst "$(subst_vars)" | kubectl apply -f - 2>&1); do
-    if grep -q 'ensure CRDs are installed' <<<"$out" && ((tries++ < 30)); then
+    if grep -qE 'ensure CRDs are installed|could not find the requested resource' <<<"$out" && ((tries++ < 30)); then
       echo "  waiting for resource types to be installed..."; sleep 10
     else
       echo "$out" >&2; return 1
@@ -136,7 +173,7 @@ cmd_apply() {
     for a in "$here"/apps/*/; do apps+=("$(basename "$a")"); done
   fi
 
-  local dirs=(namespaces infra/kube-vip infra/media-library infra/cert-manager infra/dashboard-reader)
+  local dirs=(namespaces infra/kube-vip infra/media-library infra/cert-manager infra/infisical-operator infra/dashboard-reader)
   for a in "${apps[@]}"; do dirs+=("apps/$a"); done
 
   local todo=() skipped=() d why
@@ -149,7 +186,7 @@ cmd_apply() {
     die "nothing applied (--strict)"
   fi
 
-  for d in "${todo[@]}"; do echo "applying $d"; apply_dir "$here/$d"; done
+  for d in "${todo[@]}"; do echo "applying $d"; ensure_db_password "${d#apps/}"; apply_dir "$here/$d"; done
   if ((${#skipped[@]})); then
     echo "skipped, not configured:"; printf '  %s\n' "${skipped[@]}"
   fi

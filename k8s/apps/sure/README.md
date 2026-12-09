@@ -26,7 +26,7 @@ sure_resources() {
 }
 ```
 
-Restore the existing private `k8s/cluster.env` and `k8s/apps/sure/secrets.env` in this checkout. Preserve the database password and `SECRET_KEY_BASE`. Keep a copy of both outside the cluster. Allow temporary storage for the native bundle and its outer tar file, plus 14 days of full backups on the destination.
+Restore the existing private `k8s/cluster.env` in this checkout. Preserve `SECRET_KEY_BASE` (it lives in Infisical, so keep Infisical's own backup and `ENCRYPTION_KEY` outside the cluster). The database password exists only in the cluster as `sure-db`; a restore does not need it. Allow temporary storage for the native bundle and its outer tar file, plus 14 days of full backups on the destination.
 
 ### Check the existing backup volume
 
@@ -146,7 +146,7 @@ Keep the archive and the original Sure credentials on private, offline storage. 
 
 ## Restore a backup in an isolated cluster
 
-Use an **empty replacement cluster** with its own storage, the same Sure image, and the original `secrets.env`. Keep it isolated from users and bank providers. Use the checkout and Bash functions above. For recovery from offline storage, extract the saved archive in a private directory at `$copy/bundle` and run `(cd "$copy/bundle" && shasum -a 256 -c SHA256SUMS)`. Set a distinct context and confirm the API server is different. The commands below restore the replacement database and uploads.
+Use an **empty replacement cluster** with its own storage, the same Sure image, and the original `SECRET_KEY_BASE`. Keep it isolated from users and bank providers. Use the checkout and Bash functions above. For recovery from offline storage, extract the saved archive in a private directory at `$copy/bundle` and run `(cd "$copy/bundle" && shasum -a 256 -c SHA256SUMS)`. Set a distinct context and confirm the API server is different. The commands below restore the replacement database and uploads.
 
 ```bash
 read -rp 'Empty replacement Kubernetes context: ' recovery
@@ -156,8 +156,10 @@ test "$(server "$recovery")" != "$(server "$source_context")"
 rk() { kubectl --context "$recovery" -n finance "$@"; }
 kubectl --context "$recovery" create namespace finance --dry-run=client -o yaml | rk apply -f -
 test -z "$(rk get pvc,deploy,sts,cronjob -o name)"
+openssl rand -hex 24 | tr -d '\n' | rk create secret generic sure-db --from-literal=POSTGRES_USER=sure --from-file=POSTGRES_PASSWORD=/dev/stdin
+read -rsp 'Original SECRET_KEY_BASE: ' key; printf %s "$key" | rk create secret generic sure-keys --from-file=SECRET_KEY_BASE=/dev/stdin; unset key
 sure_resources "$recovery" k8s/apps/sure | jq '{apiVersion:"v1",kind:"List",items:[
-  .[] | select(.metadata.name | test("^(sure-(web|worker|postgres|redis|storage|config)|sure-secrets-[a-z0-9]+)$")) |
+  .[] | select(.metadata.name | test("^sure-(web|worker|postgres|redis|storage|config)$")) |
   select(.kind!="Ingress") |
   if .kind=="Deployment" and (.metadata.name=="sure-web" or .metadata.name=="sure-worker")
   then .spec.replicas=0 else . end]}' | rk apply -f -
@@ -217,27 +219,28 @@ Keep the previous backups, their claim and the old CronJob's Secret. If the full
 
 ```bash
 k patch cronjob sure-full-backup -p '{"spec":{"suspend":true}}'
-k get secret sure-secrets -o name
+k get secret sure-db -o name
 k apply -f "$copy/prior-cronjob.json"
 k patch cronjob sure-pg-dump -p '{"spec":{"suspend":false}}'
 ```
 
 ## Rotate the Sure database password
 
-A credential change creates a new versioned Secret and rolls the web, Sidekiq and PostgreSQL pods. PostgreSQL retains role passwords on its data volume. To rotate an existing installation, first save the old private `secrets.env` off-cluster. Schedule a brief interruption, then run:
+`k8s/lab.sh apply` never changes the database password, which lives in the Secret `sure-db`. PostgreSQL also keeps the role's password on its data volume, so a rotation changes both. Schedule a brief interruption, then run:
 
 ```bash
 kubectl -n finance exec -it sure-postgres-0 -- psql -U sure -d sure_production -c '\password sure'
 ```
 
-Enter the new password twice. Update only `POSTGRES_PASSWORD` in `k8s/apps/sure/secrets.env` to match. Apply and verify:
+Enter the new password twice. Store the same password in `sure-db` and restart the pods that read it:
 
 ```bash
-k8s/lab.sh apply sure
+read -rsp 'New password: ' pw && test -n "$pw" && printf %s "$pw" | kubectl -n finance create secret generic sure-db --from-literal=POSTGRES_USER=sure --from-file=POSTGRES_PASSWORD=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -; unset pw
+kubectl -n finance rollout restart sts/sure-postgres deploy/sure-web deploy/sure-worker
 kubectl -n finance rollout status sts/sure-postgres
 kubectl -n finance rollout status deploy/sure-web
 kubectl -n finance rollout status deploy/sure-worker
 kubectl -n finance exec deploy/sure-web -c web -- /rails/bin/rails runner 'puts ActiveRecord::Base.connection.select_value("SELECT 1")'
 ```
 
-Expect `1`. If the connection fails, set the PostgreSQL role back with the same password prompt, restore the saved env file, and repeat the apply and checks. Preserve `SECRET_KEY_BASE`, the data volumes and backups throughout.
+Expect `1`. If the connection fails, set the PostgreSQL role and `sure-db` to the same password and repeat the restart and checks. Preserve `SECRET_KEY_BASE`, the data volumes and backups throughout.

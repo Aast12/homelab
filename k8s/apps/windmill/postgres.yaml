@@ -31,7 +31,7 @@ spec:
             - {name: POSTGRES_USER, value: windmill}
             - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
             - name: POSTGRES_PASSWORD
-              valueFrom: {secretKeyRef: {name: windmill-secrets, key: POSTGRES_PASSWORD}}
+              valueFrom: {secretKeyRef: {name: windmill-db, key: POSTGRES_PASSWORD}}
           readinessProbe:
             exec: {command: [pg_isready, -U, windmill]}
           resources:
