@@ -1,11 +1,14 @@
 """Makes Windmill ready for the Nubank import; safe to run again.
 
 Creates the homelab workspace and the banks folder, keeps the folder's
-variables equal to the nubank-import Secret, and publishes f/banks/nubank.
+variables equal to the nubank-import Secret, publishes f/banks/nubank, and
+keeps the Secret nubank-upload-token holding a token that can only run it.
 """
 
+import base64
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
@@ -14,6 +17,10 @@ import urllib.request
 API = "http://windmill-app:8000/api"
 WORKSPACE = "homelab"
 SCRIPT = "f/banks/nubank"
+SCOPES = [f"jobs:run:scripts:{SCRIPT}"]
+SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+SECRETS = "https://kubernetes.default.svc/api/v1/namespaces/windmill/secrets"
+TOKEN_SECRET = "nubank-upload-token"
 VARIABLES = {"sure_api_key": "SURE_API_KEY", "nubank_debit": "NUBANK_DEBIT", "nubank_credit": "NUBANK_CREDIT"}
 
 
@@ -22,10 +29,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def call(method: str, path: str, body: dict | None = None) -> tuple[int, str]:
+def call(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, str]:
     req = urllib.request.Request(
         API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": "Bearer " + os.environ["SUPERADMIN_SECRET"], "Content-Type": "application/json"})
+        headers={"Authorization": "Bearer " + (token or os.environ["SUPERADMIN_SECRET"]), "Content-Type": "application/json"})
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as r:
             return r.status, r.read().decode()
@@ -38,6 +45,24 @@ def must(method: str, path: str, body: dict | None = None) -> str:
     if status >= 300:
         sys.exit(f"{method} {path}: HTTP {status} {text[:200]}")
     return text
+
+
+def kube(method: str, path: str, body: dict | None = None) -> tuple[int, str]:
+    req = urllib.request.Request(
+        SECRETS + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + open(f"{SA}/token").read(),
+                 "Content-Type": "application/merge-patch+json" if method == "PATCH" else "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=f"{SA}/ca.crt")) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def can_run_script(token: str) -> bool:
+    status, text = call("GET", f"/tokens/introspect?workspace={WORKSPACE}", token=token)
+    info = json.loads(text) if status == 200 else {}
+    return (info.get("scopes"), info.get("workspace_id"), info.get("workspace", {}).get("is_admin")) == (SCOPES, WORKSPACE, True)
 
 
 def account(env: str, *fields: str) -> None:
@@ -97,3 +122,21 @@ else:
     must("POST", f"{w}/scripts/create", {
         **wanted, "path": SCRIPT, "language": "python3", **({"parent_hash": current["hash"]} if current else {})})
     print(f"{SCRIPT} published")
+
+status, text = kube("GET", "/" + TOKEN_SECRET)
+if status not in (200, 404):
+    sys.exit(f"GET secret {TOKEN_SECRET}: HTTP {status} {text[:200]}")
+token = base64.b64decode(json.loads(text).get("data", {}).get("WINDMILL_TOKEN", "")).decode() if status == 200 else ""
+if token and can_run_script(token):
+    print(f"{TOKEN_SECRET} holds a working token")
+else:
+    token = must("POST", "/users/tokens/create", {
+        "label": "nubank-upload", "workspace_id": WORKSPACE, "scopes": SCOPES, "admin": True})
+    secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": TOKEN_SECRET}, "stringData": {"WINDMILL_TOKEN": token}}
+    status, text = kube("PATCH", "/" + TOKEN_SECRET, secret) if status == 200 else kube("POST", "", secret)
+    if status >= 300:
+        sys.exit(f"writing secret {TOKEN_SECRET}: HTTP {status} {text[:200]}")
+    for old in json.loads(must("GET", "/users/tokens/list")):
+        if old.get("label") == "nubank-upload" and not token.startswith(old["token_prefix"]):
+            must("DELETE", f"/users/tokens/delete/{old['token_prefix']}")
+    print(f"{TOKEN_SECRET} holds a new token")

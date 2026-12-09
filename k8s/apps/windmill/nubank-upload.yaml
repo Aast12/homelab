@@ -52,8 +52,8 @@ spec:
                   name: nubank-import
                   items: [{ key: UPLOAD_TOKEN, path: UPLOAD_TOKEN }]
               - secret:
-                  name: windmill-superadmin
-                  items: [{ key: SUPERADMIN_SECRET, path: SUPERADMIN_SECRET }]
+                  name: nubank-upload-token
+                  items: [{ key: WINDMILL_TOKEN, path: WINDMILL_TOKEN }]
 ---
 apiVersion: v1
 kind: Service

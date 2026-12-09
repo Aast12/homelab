@@ -22,7 +22,7 @@ up = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(up)
 
 PDF = b"%PDF-1.4 statement"
-ADMIN = "admin-secret"
+TOKEN = "windmill-token"
 JOB = uuid.uuid4().hex
 SUBMIT = "/api/w/homelab/jobs/run/p/f/banks/nubank"
 POLL = f"/api/w/homelab/jobs_u/completed/get_result_maybe/{JOB}"
@@ -117,7 +117,7 @@ class Upload(unittest.TestCase):
 
     def token(self, value):
         (pathlib.Path(self.secrets.name) / "UPLOAD_TOKEN").write_text(value)
-        (pathlib.Path(self.secrets.name) / "SUPERADMIN_SECRET").write_text(ADMIN)
+        (pathlib.Path(self.secrets.name) / "WINDMILL_TOKEN").write_text(TOKEN)
 
     def post(self, body=PDF, path="/import", headers=None, length=None):
         headers = {"X-Token": "s3cret", "Content-Type": "application/pdf", **(headers or {})}
@@ -137,7 +137,7 @@ class Upload(unittest.TestCase):
 
     def test_raw_pdf_is_imported_and_answered_as_text(self):
         self.assertEqual(self.post(), (200, "imported\n"))
-        auth = "Bearer " + ADMIN
+        auth = "Bearer " + TOKEN
         self.assertEqual(FakeWindmill.requests, [("POST", SUBMIT, auth), ("GET", POLL, auth), ("GET", POLL, auth)])
         self.assertEqual(FakeWindmill.submitted, [{"pdf": base64.b64encode(PDF).decode(), "dry_run": False}])
 
@@ -223,7 +223,7 @@ class Upload(unittest.TestCase):
     def test_redirects_from_windmill_are_not_followed(self):
         FakeWindmill.redirect = True
         self.assertEqual(self.post()[0], 502)
-        self.assertEqual(FakeWindmill.requests, [("POST", SUBMIT, "Bearer " + ADMIN)])
+        self.assertEqual(FakeWindmill.requests, [("POST", SUBMIT, "Bearer " + TOKEN)])
 
 
 if __name__ == "__main__":

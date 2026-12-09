@@ -1,4 +1,30 @@
-# Runs on every `lab.sh apply windmill`: workspace, folder, variables and the Nubank script (see publish.py).
+# Runs on every `lab.sh apply windmill`: workspace, folder, variables, the Nubank script and its upload token (see publish.py).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: windmill-publish
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: windmill-publish
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [nubank-upload-token]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: windmill-publish
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: windmill-publish}
+subjects:
+  - {kind: ServiceAccount, name: windmill-publish, namespace: windmill}
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -11,7 +37,7 @@ spec:
   template:
     spec:
       restartPolicy: OnFailure
-      automountServiceAccountToken: false
+      serviceAccountName: windmill-publish
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

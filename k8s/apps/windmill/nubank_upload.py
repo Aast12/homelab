@@ -29,7 +29,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def windmill(method: str, path: str, deadline: float, body: dict | None = None) -> str:
     req = urllib.request.Request(
         WINDMILL + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": "Bearer " + secret("SUPERADMIN_SECRET"), "Content-Type": "application/json"})
+        headers={"Authorization": "Bearer " + secret("WINDMILL_TOKEN"), "Content-Type": "application/json"})
     with urllib.request.build_opener(NoRedirect).open(req, timeout=max(1, min(60, deadline - time.monotonic()))) as r:
         return r.read().decode()
 
