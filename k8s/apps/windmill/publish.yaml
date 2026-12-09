@@ -1,5 +1,4 @@
-# Runs on every `lab.sh apply windmill`: workspace, folder, variables and the
-# Nubank script (see publish.py). It waits for Windmill, so it can start first.
+# Runs on every `lab.sh apply windmill`: workspace, folder, variables and the Nubank script (see publish.py).
 apiVersion: batch/v1
 kind: Job
 metadata:
