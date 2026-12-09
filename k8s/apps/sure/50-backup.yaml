@@ -10,6 +10,38 @@ spec:
     requests:
       storage: 5Gi
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sure-backup
+  namespace: finance
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sure-backup
+  namespace: finance
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [sure-web]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sure-backup
+  namespace: finance
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: sure-backup}
+subjects:
+  - {kind: ServiceAccount, name: sure-backup, namespace: finance}
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -26,6 +58,7 @@ spec:
       backoffLimit: 2
       template:
         spec:
+          serviceAccountName: sure-backup
           restartPolicy: OnFailure
           # keep the dumps on a different machine from the database; the
           # first run picks the node and the backup volume stays there
@@ -57,6 +90,23 @@ spec:
                   valueFrom: { configMapKeyRef: { name: sure-config, key: POSTGRES_DB } }
                 - name: PGPASSWORD
                   valueFrom: { secretKeyRef: { name: sure-db, key: POSTGRES_PASSWORD } }
+              volumeMounts:
+                - { name: backups, mountPath: /backups }
+            - name: uploads
+              image: alpine/kubectl:1.37.2
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  FILE=/backups/sure-uploads-$(date +%F).tgz
+                  trap 'rm -f "$FILE.part"' EXIT
+                  kubectl -n finance exec deploy/sure-web -- tar -C /rails/storage -czf - . > "$FILE.part"
+                  gzip -t < "$FILE.part"
+                  tar -tzf "$FILE.part" > /dev/null
+                  mv "$FILE.part" "$FILE"
+                  find /backups -name 'sure-uploads-*' -mtime +14 -delete
+                  ls -lh /backups
               volumeMounts:
                 - { name: backups, mountPath: /backups }
           volumes:
