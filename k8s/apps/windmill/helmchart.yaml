@@ -9,9 +9,6 @@ spec:
   targetNamespace: windmill
   # Adopt the route on upgrades from the standalone ingress manifest.
   takeOwnership: true
-  set:
-    windmill.app.extraEnv[0].valueFrom.secretKeyRef.name: windmill-secrets
-    windmill.workerGroups[0].extraEnv[0].valueFrom.secretKeyRef.name: windmill-secrets
   valuesContent: |-
     postgresql: {enabled: false}
     ingress:
@@ -26,7 +23,7 @@ spec:
       app:
         extraEnv:
           - name: PGPASSWORD
-            valueFrom: {secretKeyRef: {key: POSTGRES_PASSWORD}}
+            valueFrom: {secretKeyRef: {name: windmill-db, key: POSTGRES_PASSWORD}}
           - name: SUPERADMIN_SECRET
             valueFrom: {secretKeyRef: {name: windmill-superadmin, key: SUPERADMIN_SECRET}}
       appReplicas: 1
@@ -42,6 +39,6 @@ spec:
           automountServiceAccountToken: false
           extraEnv:
             - name: PGPASSWORD
-              valueFrom: {secretKeyRef: {key: POSTGRES_PASSWORD}}
+              valueFrom: {secretKeyRef: {name: windmill-db, key: POSTGRES_PASSWORD}}
             - {name: BASE_INTERNAL_URL, value: "http://windmill-app:8000"}
           terminationGracePeriodSeconds: 120

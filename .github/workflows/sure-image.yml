@@ -33,7 +33,6 @@ jobs:
           ref="$image:$(tr -d '[:space:]' < images/sure/TAG)"
           fixture=$(mktemp -d)
           cp -R k8s/apps/sure "$fixture/sure"
-          cp "$fixture/sure/secrets.env.example" "$fixture/sure/secrets.env"
           kubectl kustomize "$fixture/sure" > "$fixture/rendered.yaml"
           check_image() {
             actual=$(yq -r "$2" "$fixture/rendered.yaml")

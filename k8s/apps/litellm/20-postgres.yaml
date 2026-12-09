@@ -31,7 +31,7 @@ spec:
             - {name: POSTGRES_USER, value: litellm}
             - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
             - name: POSTGRES_PASSWORD
-              valueFrom: {secretKeyRef: {name: litellm-secrets, key: POSTGRES_PASSWORD}}
+              valueFrom: {secretKeyRef: {name: litellm-db, key: POSTGRES_PASSWORD}}
           readinessProbe:
             exec: {command: [pg_isready, -U, litellm]}
           resources:

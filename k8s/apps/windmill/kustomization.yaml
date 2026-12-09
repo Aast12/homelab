@@ -7,11 +7,7 @@ resources:
   - publish.yaml
   - nubank-upload.yaml
   - ../../../windmill
-configurations:
-  - secret-references.yaml
-secretGenerator:
-  - name: windmill-secrets
-    envs: [secrets.env]
+  - infisical-secret.yaml
 configMapGenerator:
   - name: windmill-publish
     files: [publish.py]

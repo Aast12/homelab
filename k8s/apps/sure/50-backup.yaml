@@ -56,7 +56,7 @@ spec:
                 - name: POSTGRES_DB
                   valueFrom: { configMapKeyRef: { name: sure-config, key: POSTGRES_DB } }
                 - name: PGPASSWORD
-                  valueFrom: { secretKeyRef: { name: sure-secrets, key: POSTGRES_PASSWORD } }
+                  valueFrom: { secretKeyRef: { name: sure-db, key: POSTGRES_PASSWORD } }
               volumeMounts:
                 - { name: backups, mountPath: /backups }
           volumes:

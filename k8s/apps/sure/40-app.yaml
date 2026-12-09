@@ -38,7 +38,10 @@ spec:
           image: ghcr.io/aast12/homelab-sure   # Sure plus the statement API, from images/sure
           envFrom:
             - configMapRef: { name: sure-config }
-            - secretRef:    { name: sure-secrets }
+            - secretRef:    { name: sure-keys }
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: sure-db, key: POSTGRES_PASSWORD } }
           ports:
             - name: http
               containerPort: 3000
@@ -83,7 +86,10 @@ spec:
           args: [bundle, exec, sidekiq]
           envFrom:
             - configMapRef: { name: sure-config }
-            - secretRef:    { name: sure-secrets }
+            - secretRef:    { name: sure-keys }
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: sure-db, key: POSTGRES_PASSWORD } }
           volumeMounts:
             - { name: storage, mountPath: /rails/storage }
           resources:
