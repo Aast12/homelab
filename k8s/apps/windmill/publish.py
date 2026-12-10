@@ -94,6 +94,16 @@ if must("POST", "/workspaces/exists", {"id": WORKSPACE}) != "true":
     must("POST", "/workspaces/create", {"id": WORKSPACE, "name": "Homelab"})
 w = f"/w/{WORKSPACE}"
 
+# the upload token acts as this user, so a workspace someone created in the UI must gain it as admin
+email = json.loads(must("GET", "/users/whoami"))["email"]
+member = next((u for u in json.loads(must("GET", f"{w}/users/list")) if u["email"] == email), None)
+if member is None:
+    must("POST", f"{w}/workspaces/add_user", {"email": email, "is_admin": True})
+    print(f"{email} added to {WORKSPACE} as admin")
+elif not member["is_admin"]:
+    must("POST", f"{w}/users/update/{member['username']}", {"is_admin": True})
+    print(f"{email} made admin of {WORKSPACE}")
+
 if must("GET", f"{w}/folders/exists/banks") != "true":
     must("POST", f"{w}/folders/create", {"name": "banks"})
 
