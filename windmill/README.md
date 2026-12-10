@@ -48,7 +48,7 @@ before posting transactions.
 
 ### Set up Briq.mx
 
-1. In Sure, create the Briq.mx account as type **Investment**, balance 0, currency MXN. Sure ignores transactions on every type except Investment and Depository, so the import refuses any other type.
+1. In Sure, create the Briq.mx account as type **Investment**, balance 0, currency MXN. Sure ignores transactions on property, vehicle, other asset and other liability accounts; this import accepts only Investment and Depository. The first file you import must start with the account's first Briq.mx row.
 2. Copy the account's UUID from its URL.
 3. In Infisical (project `homelab`, environment `prod`, folder `/nubank`), add `BRIQ` with the value `{"sure_account_id":"<uuid>"}`. Do this before the next step: without it `k8s/lab.sh apply windmill` waits and then skips Windmill.
 4. Run `k8s/lab.sh apply windmill`.
@@ -65,7 +65,7 @@ Check it:
   curl -sS -w '\nHTTP %{http_code}\n' -H "X-Token: $TOKEN" --data-binary @statement.pdf "https://import.lab.alamst.me/import?dry_run"
   ```
 
-  Each answers `HTTP 200` and ends its summary with `(prueba: no se escribió nada en Sure)`.
+  Each answers `HTTP 200` and ends its summary with `(prueba: no se escribió nada en Sure)`. A dry run does not read `BRIQ` or the account; the first real import checks both and refuses before writing.
 - After the first real import, the account's balance in Sure is the cash (`Saldo` of the newest row) plus the money in campaigns.
 
 ### Briq.mx rows

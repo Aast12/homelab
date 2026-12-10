@@ -150,6 +150,7 @@ class Coupling(unittest.TestCase):
         for argument, path in up.SCRIPTS.items():
             main = importlib.import_module(path.replace("/", ".")).main
             self.assertIn(argument, inspect.signature(main).parameters)
+            self.assertIn("dry_run", inspect.signature(main).parameters)
 
 
 if __name__ == "__main__":

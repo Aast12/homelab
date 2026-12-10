@@ -30,7 +30,7 @@ from f.finance.nubank import SURE_URL, StatementError, Sure, bank_variable, post
 
 MAX_BYTES = 1024 * 1024
 SOURCE = "briq"
-# Sure derives the balance of any other account type from valuations and ignores transactions
+# Sure ignores transactions on property, vehicle, other asset and other liability accounts
 ACCOUNT_TYPES = ("investment", "depository")
 HEADER = ["Fecha", "Descripcion", "Cantidad", "Saldo"]
 MONTHS = {m: i + 1 for i, m in enumerate("ene feb mar abr may jun jul ago sep oct nov dic".split())}
