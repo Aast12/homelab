@@ -340,7 +340,8 @@ class Import(unittest.TestCase):
         sure = FakeSure()
         sure.trades = [{"date": "2026-11-05", "qty": "4900.00", "security": {"ticker": "OTRO"}},
                        {"date": "2026-11-06", "qty": "4900.00", "security": {"ticker": "BRIQMX"}},
-                       {"date": "2026-11-02", "qty": "2.01", "security": {"ticker": "BRIQMX"}}]
+                       {"date": "2026-11-02", "qty": "2.01", "security": {"ticker": "BRIQMX"}},
+                       {"date": "2026-11-06", "qty": "4900.00"}]
         _, sure, *_ = run(export(), sure)
         self.assertEqual([b["trade"]["qty"] for _, _, b in sure.trade_calls], ["2.00", "4900.00"])
 

@@ -78,8 +78,11 @@ def date_of(d: str, mon: str, y: str) -> dt.date:
 def pdf_text(data: bytes) -> str:
     import pypdf
 
-    reader = pypdf.PdfReader(io.BytesIO(data))
-    return "\n".join(p.extract_text(extraction_mode="layout") for p in reader.pages)
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(data))
+        return "\n".join(p.extract_text(extraction_mode="layout") for p in reader.pages)
+    except pypdf.errors.PyPdfError as e:
+        raise StatementError(f"not a readable PDF: {e}") from None
 
 
 WRAPPED_YEARS = re.compile(r"^(?P<line>.*)\n[ \t]*(?P<years>\d{4}(?:[ \t]+\d{4})?)[ \t]*$", re.M)

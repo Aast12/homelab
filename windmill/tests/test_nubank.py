@@ -3,6 +3,8 @@
     cd windmill && python -m unittest discover -s tests
 """
 
+import sys
+import types
 import unittest
 from unittest.mock import patch
 from decimal import Decimal
@@ -246,6 +248,14 @@ class WindmillScript(unittest.TestCase):
             with self.assertRaises(ni.StatementError):
                 ni.main(b"not a PDF")
             http.assert_not_called()
+
+    def test_a_damaged_pdf_is_a_statement_error(self):
+        errors = types.SimpleNamespace(PyPdfError=type("PyPdfError", (Exception,), {}))
+        def reader(_):
+            raise errors.PyPdfError("Stream has ended unexpectedly")
+        with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(errors=errors, PdfReader=reader)}):
+            with self.assertRaisesRegex(ni.StatementError, "not a readable PDF"):
+                ni.pdf_text(b"%PDF-1.4 x")
 
 
 if __name__ == "__main__":

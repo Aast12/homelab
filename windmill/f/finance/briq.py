@@ -138,7 +138,7 @@ def existing_trades(sure: Sure, account: str) -> Counter:
     while True:
         _, res = sure.call("GET", f"/api/v1/trades?account_id={account}&per_page=100&page={page}")
         found.update((t["date"], Decimal(t["qty"]))
-                     for t in res["trades"] if t["security"]["ticker"] == TICKER)
+                     for t in res["trades"] if (t.get("security") or {}).get("ticker") == TICKER)
         if page >= res["pagination"]["total_pages"]:
             return found
         page += 1
