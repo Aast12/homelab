@@ -348,6 +348,19 @@ def complete_statement(st: Statement, filed: dict, account: str, sure: Sure) -> 
     return {**filed, "corrected": {f: [filed["sure_read"].get(f), v] for f, v in fixes.items()}}
 
 
+def post_transactions(sure: Sure, account: str, source: str, items) -> tuple[int, int]:
+    """Post each transaction; Sure answers 201 for a new external id and 200 for one it already has."""
+    created = existing = 0
+    for item in items:
+        status, _ = sure.call("POST", "/api/v1/transactions", {"transaction": {
+            "account_id": account, "currency": "MXN", "source": source, **item}})
+        if status == 201:
+            created += 1
+        else:
+            existing += 1
+    return created, existing
+
+
 def import_statement(st: Statement, pdf: bytes, sure: Sure, target: dict) -> dict:
     if st.kind == "credit" and (not st.primary_holder or
                                 st.primary_holder != " ".join(target["primary_holder"].split()).casefold()):
@@ -360,23 +373,14 @@ def import_statement(st: Statement, pdf: bytes, sure: Sure, target: dict) -> dic
     # before anything of ours is written.
     filed = file_statement(st, pdf, account, name, sure)
     filed = complete_statement(st, filed, account, sure)
-    created = existing = 0
-    for t in st.transactions:
-        status, _ = sure.call("POST", "/api/v1/transactions", {"transaction": {
-            "account_id": account,
-            "date": t.date.isoformat(),
-            "amount": str(abs(t.amount)),
-            "nature": "expense" if t.amount > 0 else "income",
-            "name": t.name,
-            "notes": t.notes or None,
-            "currency": "MXN",
-            "external_id": t.external_id,
-            "source": SOURCE,
-        }})
-        if status == 201:
-            created += 1
-        else:
-            existing += 1
+    created, existing = post_transactions(sure, account, SOURCE, ({
+        "date": t.date.isoformat(),
+        "amount": str(abs(t.amount)),
+        "nature": "expense" if t.amount > 0 else "income",
+        "name": t.name,
+        "notes": t.notes or None,
+        "external_id": t.external_id,
+    } for t in st.transactions))
     sure.call("POST", "/api/v1/valuations", {"upsert": True, "valuation": {
         "account_id": account, "date": st.period_end.isoformat(), "amount": str(st.balance),
         "notes": f"Saldo según estado de cuenta Nu {st.period_start} a {st.period_end}"}})

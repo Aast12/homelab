@@ -2,8 +2,9 @@
 
 Creates the homelab workspace and the finance folder, keeps the folder's
 variables equal to the nubank-import Secret, publishes f/finance/nubank and
-f/finance/briq, removes what an earlier install left in the banks folder, and
-keeps the Secret nubank-upload-token holding a token that can only run them.
+f/finance/briq, keeps the Secret nubank-upload-token holding a token that can
+only run them, and deletes the f/banks script, variables and folder if present.
+Nubank comes first and a bad BRIQ stops the job only after it is done.
 """
 
 import base64
@@ -14,6 +15,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 API = "http://windmill-app:8000/api"
 WORKSPACE = "homelab"
@@ -71,17 +73,45 @@ def can_run_script(token: str) -> bool:
 def account(env: str, *fields: str) -> None:
     try:
         data = json.loads(os.environ[env])
+        if isinstance(data, dict) and all(isinstance(data.get(f), str) and data[f].strip() for f in fields):
+            uuid.UUID(data["sure_account_id"])
+            return
     except ValueError:
-        data = None
-    if not isinstance(data, dict) or not all(isinstance(data.get(f), str) and data[f].strip() for f in fields):
-        sys.exit(f"{env} must be a JSON object with {', '.join(fields)}")
+        pass
+    sys.exit(f"{env} must be a JSON object with {', '.join(fields)}, and sure_account_id must be a UUID")
+
+
+def set_variable(name: str) -> None:
+    env = VARIABLES[name]
+    if must("GET", f"{w}/variables/exists/f/finance/{name}") == "true":
+        must("POST", f"{w}/variables/update/f/finance/{name}", {"value": os.environ[env], "is_secret": True})
+    else:
+        must("POST", f"{w}/variables/create",
+             {"path": f"f/finance/{name}", "value": os.environ[env], "is_secret": True,
+              "description": "From the nubank-import Secret; k8s/lab.sh apply windmill refreshes it"})
+    print(f"f/finance/{name} set from {env}")
+
+
+def publish(path: str) -> None:
+    file, summary, description = SCRIPTS[path]
+    wanted = {"summary": summary, "description": description, "content": open(f"/script/{file}").read(),
+              "visible_to_runner_only": True}
+    status, text = call("GET", f"{w}/scripts/get/p/{path}")
+    if status not in (200, 404):
+        sys.exit(f"GET {w}/scripts/get/p/{path}: HTTP {status} {text[:200]}")
+    current = json.loads(text) if status == 200 else {}
+    if all(current.get(k) == v for k, v in wanted.items()):
+        print(f"{path} is up to date")
+    else:
+        must("POST", f"{w}/scripts/create", {
+            **wanted, "path": path, "language": "python3", **({"parent_hash": current["hash"]} if current else {})})
+        print(f"{path} published")
 
 
 if not os.environ["SURE_API_KEY"].strip():
     sys.exit("SURE_API_KEY is empty")
 account("NUBANK_DEBIT", "statement_ref", "sure_account_id")
 account("NUBANK_CREDIT", "statement_ref", "sure_account_id", "primary_holder")
-account("BRIQ", "sure_account_id")
 
 deadline = time.monotonic() + 900
 while True:
@@ -112,38 +142,9 @@ elif not member["is_admin"]:
 if must("GET", f"{w}/folders/exists/finance") != "true":
     must("POST", f"{w}/folders/create", {"name": "finance"})
 
-for name, env in VARIABLES.items():
-    if must("GET", f"{w}/variables/exists/f/finance/{name}") == "true":
-        must("POST", f"{w}/variables/update/f/finance/{name}", {"value": os.environ[env], "is_secret": True})
-    else:
-        must("POST", f"{w}/variables/create",
-             {"path": f"f/finance/{name}", "value": os.environ[env], "is_secret": True,
-              "description": "From the nubank-import Secret; k8s/lab.sh apply windmill refreshes it"})
-    print(f"f/finance/{name} set from {env}")
-
-for path, (file, summary, description) in SCRIPTS.items():
-    wanted = {"summary": summary, "description": description, "content": open(f"/script/{file}").read(),
-              "visible_to_runner_only": True}
-    status, text = call("GET", f"{w}/scripts/get/p/{path}")
-    if status not in (200, 404):
-        sys.exit(f"GET {w}/scripts/get/p/{path}: HTTP {status} {text[:200]}")
-    current = json.loads(text) if status == 200 else {}
-    if all(current.get(k) == v for k, v in wanted.items()):
-        print(f"{path} is up to date")
-    else:
-        must("POST", f"{w}/scripts/create", {
-            **wanted, "path": path, "language": "python3", **({"parent_hash": current["hash"]} if current else {})})
-        print(f"{path} published")
-
-for exists, method, delete in [
-    ("scripts/exists/p/f/banks/nubank", "POST", "scripts/delete/p/f/banks/nubank"),
-    *[(f"variables/exists/f/banks/{name}", "DELETE", f"variables/delete/f/banks/{name}")
-      for name in ("sure_api_key", "nubank_debit", "nubank_credit")],
-    ("folders/exists/banks", "DELETE", "folders/delete/banks"),
-]:
-    if must("GET", f"{w}/{exists}") == "true":
-        must(method, f"{w}/{delete}")
-        print(f"removed {delete}")
+for name in ("sure_api_key", "nubank_debit", "nubank_credit"):
+    set_variable(name)
+publish("f/finance/nubank")
 
 status, text = kube("GET", "/" + TOKEN_SECRET)
 if status not in (200, 404):
@@ -165,3 +166,17 @@ else:
         if old.get("label") == "nubank-upload" and not token.startswith(old["token_prefix"]):
             must("DELETE", f"/users/tokens/delete/{old['token_prefix']}")
     print(f"{TOKEN_SECRET} holds a new token")
+
+account("BRIQ", "sure_account_id")
+set_variable("briq")
+publish("f/finance/briq")
+
+for exists, method, delete in [
+    ("scripts/exists/p/f/banks/nubank", "POST", "scripts/delete/p/f/banks/nubank"),
+    *[(f"variables/exists/f/banks/{name}", "DELETE", f"variables/delete/f/banks/{name}")
+      for name in ("sure_api_key", "nubank_debit", "nubank_credit")],
+    ("folders/exists/banks", "DELETE", "folders/delete/banks"),
+]:
+    if must("GET", f"{w}/{exists}") == "true":
+        must(method, f"{w}/{delete}")
+        print(f"removed {delete}")

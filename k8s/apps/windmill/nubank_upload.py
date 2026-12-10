@@ -11,6 +11,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BYTES = 25 * 1024 * 1024
+CSV_MAX_BYTES = 1024 * 1024
 WAIT_SECONDS = 600
 WINDMILL = "http://windmill-app:8000/api/w/homelab"
 SECRETS = "/secrets"
@@ -121,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
             kind, data = upload_from_request(self.headers.get("Content-Type", ""), body)
         except ValueError as e:
             return self.reply(422, f"Not imported: {e}")
+        if kind == "csv" and len(data) > CSV_MAX_BYTES:
+            return self.reply(413, "send a CSV of at most 1 MiB")
         dry_run = "dry_run" in urllib.parse.parse_qs(url.query, keep_blank_values=True)
         self.reply(*import_file(kind, data, dry_run, deadline))
 

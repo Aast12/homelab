@@ -3,13 +3,9 @@
     cd windmill && python -m unittest discover -s tests
 """
 
-import pathlib
-import sys
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
-
-sys.path.insert(0, str(pathlib.Path(__file__).parents[1]))
 
 from f.finance import briq
 from f.finance.nubank import SURE_URL, StatementError
@@ -33,12 +29,17 @@ def export(rows=ROWS, header=HEADER, eol="\n", encoding="utf-8") -> bytes:
 
 
 class FakeSure:
-    """Answers 201 for an external id it has not seen and 200 for one it has, as Sure does."""
+    """Answers 201 for an external id it has not seen and 200 for one it has, as Sure does.
 
-    def __init__(self):
-        self.calls, self.ids = [], set()
+    `calls` holds the transactions posted; `gets` the account lookups."""
+
+    def __init__(self, account_type="investment"):
+        self.calls, self.gets, self.ids, self.account_type = [], [], set(), account_type
 
     def call(self, method, path, body=None, **_):
+        if method == "GET":
+            self.gets.append(path)
+            return 200, {"account_type": self.account_type}
         self.calls.append((method, path, body))
         key = body["transaction"]["external_id"]
         status = 200 if key in self.ids else 201
@@ -77,6 +78,16 @@ class Parse(unittest.TestCase):
             "02 dic 2026,Depósito desde cuenta de banco,0.5,100.5",
             "03 dic 2026,Depósito desde cuenta de banco,1.25,101.75"]))
         self.assertEqual([str(r.balance) for r in rows], ["100.00", "100.50", "101.75"])
+
+    def test_a_zero_amount_on_a_known_row_type_is_accepted_and_not_posted(self):
+        rows = ["01 dic 2026,Depósito desde cuenta de banco,100.00,100.00",
+                "02 dic 2026,Retención de ISR de intereses de Casa Ejemplo,0.00,100.00",
+                "02 dic 2026,Pago de interés de Casa Ejemplo,0.00,100.00",
+                "03 dic 2026,Inversión en campaña Casa Ejemplo,0.00,100.00"]
+        self.assertEqual([r.amount for r in briq.parse(export(rows))], [Decimal(x) for x in ("100.00", 0, 0, 0)])
+        out, sure, *_ = run(export(rows))
+        self.assertEqual([b["transaction"]["name"] for _, _, b in sure.calls], ["Depósito desde cuenta de banco"])
+        self.assertEqual(out.splitlines()[1], "Movimientos: 1 registrados, 1 inversiones en campañas no registradas")
 
     def test_every_month_abbreviation(self):
         for number, month in enumerate("ene feb mar abr may jun jul ago sep oct nov dic".split(), start=1):
@@ -120,7 +131,9 @@ class Refusals(unittest.TestCase):
                 ("pago de interés de Casa", "1.00"),
                 ("Depósito desde cuenta de banco ", "1.00"),
                 ("Depósito desde cuenta de banco 2", "1.00"),
-                ("Inversión en campaña", "-1.00")):
+                ("Inversión en campaña", "-1.00"),
+                ("Retiro a cuenta de banco", "0.00"),
+                ("Retención de ISR", "0.00")):
             with self.subTest(description=description):
                 balance = Decimal(amount) + 100
                 rows = ["01 dic 2026,Depósito desde cuenta de banco,100.00,100.00",
@@ -133,9 +146,7 @@ class Refusals(unittest.TestCase):
                  ("Rendimiento generado durante el fondeo de una campaña", "-1.00"),
                  ("Retención de ISR de intereses de Casa Ejemplo", "1.00"),
                  ("Comisión de Briq.mx de Casa Ejemplo", "1.00"),
-                 ("Inversión en campaña Casa Ejemplo", "1.00"),
-                 ("Depósito desde cuenta de banco", "0.00"),
-                 ("Comisión de Briq.mx de Casa Ejemplo", "0.00"))
+                 ("Inversión en campaña Casa Ejemplo", "1.00"))
         for description, amount in wrong:
             with self.subTest(description=description, amount=amount):
                 balance = Decimal(amount) + 100
@@ -221,6 +232,15 @@ class Ids(unittest.TestCase):
         short = [r.replace("5000.00,5000.00", "5000,5000.0") for r in ROWS]
         self.assertEqual(sorted(self.ids(short).values()), sorted(self.ids(ROWS).values()))
 
+    def test_a_row_inserted_anywhere_in_a_later_download_keeps_every_earlier_id(self):
+        inserted = ROWS[:5] + ["20 nov 2026,Depósito desde cuenta de banco,10.00,140.00",
+                               "20 nov 2026,Retención de ISR de intereses de Casa Ejemplo - Campaña 7,-6.00,134.00",
+                               "20 nov 2026,Comisión de Briq.mx de Casa Ejemplo - Campaña 7,-0.50,133.50"]
+        before = [r.external_id for r in briq.parse(export())]
+        after = [r.external_id for r in briq.parse(export(inserted))]
+        self.assertEqual(len(after), len(before) + 1)
+        self.assertLessEqual(set(before), set(after))
+
     def test_a_later_export_keeps_the_ids_of_the_rows_it_already_had(self):
         later = ROWS + ["03 dic 2026,Depósito desde cuenta de banco,10.00,133.50"]
         before, after = self.ids(ROWS), self.ids(later)
@@ -277,10 +297,20 @@ class Import(unittest.TestCase):
             "Saldo en efectivo: $123.50",
             "Cambio en la cuenta de Sure: +$5,025.50"])
 
-    def test_the_account_value_is_cash_plus_invested_principal(self):
-        rows = briq.parse(export())
-        invested = -sum(r.amount for r in rows if r.kind == "investment")
-        self.assertEqual(sum(r.amount for r in rows if r.kind != "investment"), rows[-1].balance + invested)
+    def test_only_investment_and_depository_accounts_are_written_to(self):
+        for account_type in ("investment", "depository"):
+            with self.subTest(account_type=account_type):
+                _, sure, *_ = run(export(), FakeSure(account_type))
+                self.assertEqual(len(sure.calls), 5)
+                self.assertEqual(sure.gets, [f"/api/v1/accounts/{ACCOUNT}"])
+
+    def test_any_other_account_type_is_refused_before_anything_is_written(self):
+        for account_type in ("other_asset", "property", "credit_card", "loan", "", None):
+            with self.subTest(account_type=account_type):
+                sure = FakeSure(account_type)
+                with self.assertRaisesRegex(StatementError, f"type {account_type}; it must be Investment or Depository"):
+                    run(export(), sure)
+                self.assertEqual(sure.calls, [])
 
     def test_a_loss_is_shown_with_its_sign(self):
         rows = ["01 dic 2026,Depósito desde cuenta de banco,10.00,10.00",

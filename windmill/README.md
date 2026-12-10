@@ -6,7 +6,7 @@ place in the PostgreSQL job queue and a run page. Add the next source as another
 
 ## Sure imports
 
-One Shortcut sends a file to `https://import.lab.alamst.me/import` (`https://nubank.lab.alamst.me/import` still works).
+A Shortcut sends a file to `https://import.lab.alamst.me/import` or `https://nubank.lab.alamst.me/import`; both addresses reach the same service.
 A small service there reads the file, starts the matching job in Windmill and replies with its result:
 
 | The file | Job | Imports |
@@ -18,7 +18,7 @@ Any other file is refused with status 422.
 
 ### Set the values
 
-Set these five values in Infisical. They reach the cluster as the Secret `nubank-import` in namespace
+Set these five values in Infisical (project `homelab`, environment `prod`, folder `/nubank`). They reach the cluster as the Secret `nubank-import` in namespace
 `windmill`, and `k8s/lab.sh apply windmill` copies the last four into secret variables of the
 workspace's `finance` folder. Apply again after changing any of them; a new `UPLOAD_TOKEN` takes effect
 within a minute without it.
@@ -46,7 +46,29 @@ before posting transactions.
 {"sure_account_id":"<the Briq.mx account’s UUID>"}
 ```
 
-### Briq.mx exports
+### Set up Briq.mx
+
+1. In Sure, create the Briq.mx account as type **Investment**, balance 0, currency MXN. Sure ignores transactions on every type except Investment and Depository, so the import refuses any other type.
+2. Copy the account's UUID from its URL.
+3. In Infisical (project `homelab`, environment `prod`, folder `/nubank`), add `BRIQ` with the value `{"sure_account_id":"<uuid>"}`. Do this before the next step: without it `k8s/lab.sh apply windmill` waits and then skips Windmill.
+4. Run `k8s/lab.sh apply windmill`.
+
+The first apply also does these once. It deletes the `f/banks` script, variables and folder. It creates a new upload token and deletes the old one, so uploads can fail with 502 for about 3 minutes, until the upload pods read the new token: wait, then send again.
+
+Check it:
+
+- `kubectl -n windmill logs job/windmill-publish` shows `f/finance/nubank` and `f/finance/briq` published.
+- A dry run writes nothing to Sure. Put the `UPLOAD_TOKEN` value in `TOKEN`, then send a Briq.mx CSV and a Nubank PDF:
+
+  ```bash
+  curl -sS -w '\nHTTP %{http_code}\n' -H "X-Token: $TOKEN" --data-binary @briq.csv "https://import.lab.alamst.me/import?dry_run"
+  curl -sS -w '\nHTTP %{http_code}\n' -H "X-Token: $TOKEN" --data-binary @statement.pdf "https://import.lab.alamst.me/import?dry_run"
+  ```
+
+  Each answers `HTTP 200` and ends its summary with `(prueba: no se escribió nada en Sure)`.
+- After the first real import, the account's balance in Sure is the cash (`Saldo` of the newest row) plus the money in campaigns.
+
+### Briq.mx rows
 
 Sure’s balance for the account is the sum of the posted rows: the cash in Briq plus the principal invested in campaigns.
 
@@ -59,11 +81,14 @@ Sure’s balance for the account is the sum of the posted rows: the cash in Briq
 | `Comisión de Briq.mx de <campaign>` | − | Expense |
 | `Inversión en campaña <campaign>` | − | Not posted: the money moves into a campaign and stays yours |
 
-Any other row, or one of these with the other sign (a principal repayment or a withdrawal, for example),
-fails the whole import and names the row; nothing is written until the script knows it. The `Saldo`
-column is checked from the oldest row to the newest, and a row that does not follow from the one before it fails the import too.
-Each row has a stable ID, so sending the same file again, or a later export of the same account, adds only the new rows.
-The file may be UTF-8 or Windows-1252 and at most 1 MiB.
+- Rows come newest first, as Briq.mx exports them. The file may be UTF-8 or Windows-1252 and at most 1 MiB.
+- A zero amount on one of these rows is accepted and not posted.
+- Any other row, or one of these with the other sign, fails the whole import with the row’s text and writes nothing. The first principal repayment and a withdrawal are such rows: send the row’s text to get it added.
+- The `Saldo` column is checked from the oldest row to the newest; a row that does not follow from the one before it fails the import too.
+- Each row has a stable ID, so sending the same file again, or a longer one, adds only the new rows, and a failed import can simply be sent again.
+- Import every month’s file: each starts from the previous month’s cash.
+
+Recovery: after a wrong `BRIQ` value, fix it in Infisical and apply again. Rows posted into a wrong account are deleted in Sure; they have the source `briq`.
 
 ### Send a file from the iPhone or the Mac
 
@@ -79,9 +104,11 @@ Create one Shortcut, **Enviar a Sure**. Set its input type to **Files** (PDF and
 
 Add `?dry_run` to the URL to check a file without writing to Sure. **Show Result** displays the
 import's summary. The status says what happened: 200 imported, 401 wrong token, 413 not one file of at most
-25 MB, 422 not a Nubank statement or Briq.mx export, or one that does not add up, 502 the import did not finish. The job keeps
+25 MB (1 MiB for a CSV), 422 not a Nubank statement or Briq.mx export, or one that does not add up, 502 the import did not finish. The job keeps
 running in Windmill if the phone disconnects: open **Runs** in the workspace to see it. Run inputs contain
 the file and follow Windmill’s run retention; filed PDFs are stored with the account in Sure.
+
+To switch the existing **Enviar a Sure** Shortcut from Nubank PDFs to both kinds of file: change its input type from PDFs to **Files**, change the host in its URL from `nubank` to `import`, and turn on **Show in Share Sheet** (and, on the Mac, **Use as Quick Action** with the Services menu). `nubank.lab.alamst.me` can be removed later.
 
 If a run fails during a write, check the run and the account in Sure before sending the file again.
 Transaction external IDs and the period-end valuation upsert are stable across retries.

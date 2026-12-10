@@ -7,8 +7,9 @@ into a campaign and is not posted. Any other row type fails the import until
 it is added here.
 
 The running balance is checked before anything is written, and every
-transaction carries a stable external id, so importing the same file again, or
-a later export with more rows, creates only the new ones.
+transaction carries a stable external id (date, description, amount and how
+many identical rows came before it), so importing the same file again, or a
+later export with more rows, creates only the new ones.
 
 Windmill entry point: f/finance/briq.
 """
@@ -25,10 +26,12 @@ import re
 import uuid
 from decimal import Decimal
 
-from f.finance.nubank import SURE_URL, StatementError, Sure, bank_variable
+from f.finance.nubank import SURE_URL, StatementError, Sure, bank_variable, post_transactions
 
 MAX_BYTES = 1024 * 1024
 SOURCE = "briq"
+# Sure derives the balance of any other account type from valuations and ignores transactions
+ACCOUNT_TYPES = ("investment", "depository")
 HEADER = ["Fecha", "Descripcion", "Cantidad", "Saldo"]
 MONTHS = {m: i + 1 for i, m in enumerate("ene feb mar abr may jun jul ago sep oct nov dic".split())}
 DATE = re.compile(rf"([0-9]{{2}}) ({'|'.join(MONTHS)}) ([0-9]{{4}})")
@@ -55,6 +58,10 @@ class Row:
     kind: str
     external_id: str = ""
 
+    @property
+    def posted(self) -> bool:
+        return self.kind != "investment" and self.amount != 0
+
     def __str__(self) -> str:
         return f"{self.date} | {self.description} | {self.amount}"
 
@@ -80,7 +87,7 @@ def parse_row(n: int, fields: list[str]) -> Row:
     except ValueError:
         raise StatementError(f"Row {n} has an impossible date: {text}") from None
     amount, balance = (Decimal(v).quantize(Decimal("0.01")) for v in (amount, balance))
-    kind = next((k for pattern, sign, k in KINDS if re.fullmatch(pattern, description) and amount * sign > 0), None)
+    kind = next((k for pattern, sign, k in KINDS if re.fullmatch(pattern, description) and amount * sign >= 0), None)
     if not kind:
         raise StatementError(f"Unknown Briq.mx row type or wrong sign: {date} | {description} | {amount}")
     return Row(date, description, amount, balance, kind)
@@ -104,39 +111,28 @@ def parse(data: bytes) -> list[Row]:
             raise StatementError(f"The balance does not add up at {row}: {before.balance} + {row.amount} is not {row.balance}")
     seen: dict[tuple, int] = {}
     for row in rows:
-        key = (row.date, row.description, row.amount, row.balance)
+        key = (row.date, row.description, row.amount)
         seen[key] = seen.get(key, 0) + 1
         row.external_id = "briq-" + hashlib.sha256("|".join(map(str, (*key, seen[key]))).encode()).hexdigest()[:24]
     return rows
 
 
 def import_rows(rows: list[Row], sure: Sure, account: str) -> tuple[int, int]:
-    created = existing = 0
-    for r in rows:
-        if r.kind == "investment":
-            continue
-        status, _ = sure.call("POST", "/api/v1/transactions", {"transaction": {
-            "account_id": account,
-            "date": r.date.isoformat(),
-            "amount": str(abs(r.amount)),
-            "nature": r.kind,
-            "name": r.description,
-            "currency": "MXN",
-            "external_id": r.external_id,
-            "source": SOURCE,
-        }})
-        if status == 201:
-            created += 1
-        else:
-            existing += 1
-    return created, existing
+    return post_transactions(sure, account, SOURCE, ({
+        "date": r.date.isoformat(),
+        "amount": str(abs(r.amount)),
+        "nature": r.kind,
+        "name": r.description,
+        "external_id": r.external_id,
+    } for r in rows if r.posted))
 
 
 def render(rows: list[Row], counts: tuple[int, int] | None) -> str:
-    posted = [r for r in rows if r.kind != "investment"]
+    posted = [r for r in rows if r.posted]
     net = sum((r.amount for r in posted), Decimal("0.00"))
+    investments = sum(r.kind == "investment" for r in rows)
     lines = [f"Briq.mx, {rows[0].date} a {rows[-1].date}",
-             f"Movimientos: {len(posted)} registrados, {len(rows) - len(posted)} inversiones en campañas no registradas",
+             f"Movimientos: {len(posted)} registrados, {investments} inversiones en campañas no registradas",
              f"Saldo en efectivo: ${rows[-1].balance:,}",
              f"Cambio en la cuenta de Sure: {'-' if net < 0 else '+'}${abs(net):,}"]
     if counts:
@@ -153,4 +149,8 @@ def main(csv: bytes, dry_run: bool = False) -> str:
         return render(rows, None)
     account = str(uuid.UUID(json.loads(bank_variable("briq"))["sure_account_id"]))
     sure = Sure(SURE_URL, bank_variable("sure_api_key"))
+    _, found = sure.call("GET", f"/api/v1/accounts/{account}")
+    if found.get("account_type") not in ACCOUNT_TYPES:
+        raise StatementError(f"The Sure account is of type {found.get('account_type')}; it must be Investment or Depository, "
+                             "or Sure ignores the transactions")
     return render(rows, import_rows(rows, sure, account))
