@@ -12,11 +12,16 @@ home-assistant_v2.db-wal
 home-assistant_v2.db-shm
 
 # Ignore Cache & Temps
-/deps
-/tts
-/backups
-/db_storage
 __pycache__
+
+# Home Assistant rewrites these itself; its own config files stay tracked
+core/homeassistant/.HA_VERSION
+core/homeassistant/.ha_run.lock
+core/homeassistant/.cache/
+core/homeassistant/deps/
+core/homeassistant/tts/
+core/homeassistant/backups/
+core/homeassistant/db_storage/
 
 .storage
 .cloud
