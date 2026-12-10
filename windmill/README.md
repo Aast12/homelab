@@ -66,7 +66,7 @@ Check it:
   ```
 
   Each answers `HTTP 200` and ends its summary with `(prueba: no se escribió nada en Sure)`. A dry run does not read `BRIQ` or the account; the first real import checks both and refuses before writing.
-- After the first real import, Sure shows the cash (`Saldo` of the newest row, Briq.mx's “Saldo disponible”) and one holding, `BRIQMX`, for the money in campaigns (Briq.mx's “Valor actual de tu portafolio”). The account's balance is their sum.
+- After the first real import, Sure shows the cash (`Saldo` of the newest row, Briq.mx's “Saldo disponible”) and one holding, `BRIQMX`, for the money in campaigns (Briq.mx's “Valor actual de tu portafolio”). The account's balance is their sum. Send the same file again: the summary says `Inversiones: 0 nuevas`. If the holding has another name, Sure matched `BRIQMX` to a market security: tell the maintainer before importing more.
 
 ### Briq.mx rows
 
@@ -85,7 +85,7 @@ Sure’s account must be of type Investment. It shows the cash in Briq.mx and on
 - A zero amount on one of these rows is accepted and not posted or bought.
 - Any other row, or one of these with the other sign, fails the whole import with the row’s text and writes nothing. The first principal repayment and a withdrawal are such rows: send the row’s text to get it added.
 - The `Saldo` column is checked from the oldest row to the newest; a row that does not follow from the one before it fails the import too.
-- Sending the same file again, or a longer one, adds only the new rows, and a failed import can simply be sent again. Transactions have a stable ID. Purchases have none, so the import counts the account's `BRIQMX` purchases by date and amount and buys only the investments beyond them.
+- Sending the same file again, or a longer one, adds only the new rows, and a failed import can simply be sent again. Transactions have a stable ID. Purchases have none, so the import counts the account's `BRIQMX` purchases by date and amount and buys only the investments beyond them. So do not edit, delete or add `BRIQMX` purchases by hand, and wait for a run to finish (see **Runs**) before sending a file again: two runs at once buy the same investments twice.
 - Import every month’s file: each starts from the previous month’s cash.
 
 Recovery: after a wrong `BRIQ` value, fix it in Infisical and apply again. Rows posted into a wrong account are deleted in Sure; the transactions have the source `briq`, and the purchases are the `BRIQMX` trades.

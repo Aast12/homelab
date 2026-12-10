@@ -81,7 +81,7 @@ def pdf_text(data: bytes) -> str:
     try:
         reader = pypdf.PdfReader(io.BytesIO(data))
         return "\n".join(p.extract_text(extraction_mode="layout") for p in reader.pages)
-    except pypdf.errors.PyPdfError as e:
+    except (pypdf.errors.PyPdfError, ValueError) as e:
         raise StatementError(f"not a readable PDF: {e}") from None
 
 
