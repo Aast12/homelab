@@ -1,13 +1,14 @@
 """Makes Windmill ready for the Sure imports; safe to run again.
 
-Creates the homelab workspace and the finance folder, keeps the folder's
-variables equal to the nubank-import Secret, publishes f/finance/nubank and
-f/finance/briq, keeps the Secret nubank-upload-token holding a token that can
-only run them, and deletes the f/banks script, variables and folder if present.
-Nubank comes first and a bad BRIQ stops the job only after it is done.
+Creates the homelab workspace and the finance folder, copies every value of the mounted source Secrets but the
+upload token into a secret variable of the folder, publishes every module of f/finance with the ones it imports
+first, keeps the Secret sure-import-token holding a token that can only run f/finance/sure_import, and deletes
+last what no longer belongs: finance scripts that are not published, and the f/banks script, variables and folder.
 """
 
+import ast
 import base64
+import graphlib
 import json
 import os
 import ssl
@@ -15,21 +16,17 @@ import sys
 import time
 import urllib.error
 import urllib.request
-import uuid
 
 API = "http://windmill-app:8000/api"
 WORKSPACE = "homelab"
-SCRIPTS = {
-    "f/finance/nubank": ("nubank.py", "Import a Nubank statement into Sure",
-                         "Validate a statement PDF and import its transactions and closing valuation."),
-    "f/finance/briq": ("briq.py", "Import a Briq.mx export into Sure",
-                       "Validate a transaction CSV and import its rows."),
-}
-SCOPES = [f"jobs:run:scripts:{path}" for path in SCRIPTS]
+SOURCES = "/sources"
+MODULES = "/script"
+ENTRY = "f/finance/sure_import"
+SCOPES = [f"jobs:run:scripts:{ENTRY}"]
 SA = "/var/run/secrets/kubernetes.io/serviceaccount"
 SECRETS = "https://kubernetes.default.svc/api/v1/namespaces/windmill/secrets"
-TOKEN_SECRET = "nubank-upload-token"
-VARIABLES = {"sure_api_key": "SURE_API_KEY", "nubank_debit": "NUBANK_DEBIT", "nubank_credit": "NUBANK_CREDIT", "briq": "BRIQ"}
+TOKEN_SECRET = "sure-import-token"
+TOKEN_LABELS = ("nubank-upload", "sure-import")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -70,32 +67,30 @@ def can_run_script(token: str) -> bool:
     return (info.get("scopes"), info.get("workspace_id"), info.get("workspace", {}).get("is_admin")) == (SCOPES, WORKSPACE, True)
 
 
-def account(env: str, *fields: str) -> None:
-    try:
-        data = json.loads(os.environ[env])
-        if isinstance(data, dict) and all(isinstance(data.get(f), str) and data[f].strip() for f in fields):
-            uuid.UUID(data["sure_account_id"])
-            return
-    except ValueError:
-        pass
-    sys.exit(f"{env} must be a JSON object with {', '.join(fields)}, and sure_account_id must be a UUID")
-
-
-def set_variable(name: str) -> None:
-    env = VARIABLES[name]
+def set_variable(name: str, value: str) -> None:
     if must("GET", f"{w}/variables/exists/f/finance/{name}") == "true":
-        must("POST", f"{w}/variables/update/f/finance/{name}", {"value": os.environ[env], "is_secret": True})
+        must("POST", f"{w}/variables/update/f/finance/{name}", {"value": value, "is_secret": True})
     else:
         must("POST", f"{w}/variables/create",
-             {"path": f"f/finance/{name}", "value": os.environ[env], "is_secret": True,
-              "description": "From the nubank-import Secret; k8s/lab.sh apply windmill refreshes it"})
-    print(f"f/finance/{name} set from {env}")
+             {"path": f"f/finance/{name}", "value": value, "is_secret": True,
+              "description": "From a source Secret; k8s/lab.sh apply windmill refreshes it"})
+    print(f"f/finance/{name} set")
 
 
-def publish(path: str) -> None:
-    file, summary, description = SCRIPTS[path]
-    wanted = {"summary": summary, "description": description, "content": open(f"/script/{file}").read(),
-              "visible_to_runner_only": True}
+def imports(code: str) -> list[str]:
+    """The f/finance modules a module imports."""
+    names = []
+    for node in ast.walk(ast.parse(code)):
+        if isinstance(node, ast.ImportFrom):
+            names += [f"f.finance.{a.name}" for a in node.names] if node.module == "f.finance" else [node.module or ""]
+        elif isinstance(node, ast.Import):
+            names += [a.name for a in node.names]
+    return sorted({n.split(".")[2] for n in names if n.startswith("f.finance.")})
+
+
+def publish(path: str, code: str) -> None:
+    doc = ast.get_docstring(ast.parse(code)) or path
+    wanted = {"summary": doc.splitlines()[0].rstrip("."), "description": doc, "content": code, "visible_to_runner_only": True}
     status, text = call("GET", f"{w}/scripts/get/p/{path}")
     if status not in (200, 404):
         sys.exit(f"GET {w}/scripts/get/p/{path}: HTTP {status} {text[:200]}")
@@ -108,10 +103,16 @@ def publish(path: str) -> None:
         print(f"{path} published")
 
 
-if not os.environ["SURE_API_KEY"].strip():
-    sys.exit("SURE_API_KEY is empty")
-account("NUBANK_DEBIT", "statement_ref", "sure_account_id")
-account("NUBANK_CREDIT", "statement_ref", "sure_account_id", "primary_holder")
+def read(directory: str, name: str) -> str:
+    with open(f"{directory}/{name}") as f:
+        return f.read()
+
+
+values = {name.lower(): read(SOURCES, name) for name in sorted(os.listdir(SOURCES))
+          if not name.startswith(".") and name != "UPLOAD_TOKEN"}
+modules = {name[:-3]: read(MODULES, name) for name in sorted(os.listdir(MODULES)) if name.endswith(".py")}
+if "sure_import" not in modules:
+    sys.exit("the entry script sure_import.py is missing")
 
 deadline = time.monotonic() + 900
 while True:
@@ -142,9 +143,12 @@ elif not member["is_admin"]:
 if must("GET", f"{w}/folders/exists/finance") != "true":
     must("POST", f"{w}/folders/create", {"name": "finance"})
 
-for name in ("sure_api_key", "nubank_debit", "nubank_credit"):
-    set_variable(name)
-publish("f/finance/nubank")
+for name, value in values.items():
+    set_variable(name, value)
+published = [name for name in graphlib.TopologicalSorter({n: imports(c) for n, c in modules.items()}).static_order()
+             if name in modules]
+for name in published:
+    publish(f"f/finance/{name}", modules[name])
 
 status, text = kube("GET", "/" + TOKEN_SECRET)
 if status not in (200, 404):
@@ -157,20 +161,21 @@ if token and can_run_script(token):
     print(f"{TOKEN_SECRET} holds a working token")
 else:
     token = must("POST", "/users/tokens/create", {
-        "label": "nubank-upload", "workspace_id": WORKSPACE, "scopes": SCOPES, "admin": True})
+        "label": "sure-import", "workspace_id": WORKSPACE, "scopes": SCOPES, "admin": True})
     secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": TOKEN_SECRET}, "stringData": {"WINDMILL_TOKEN": token}}
     status, text = kube("PATCH", "/" + TOKEN_SECRET, secret) if status == 200 else kube("POST", "", secret)
     if status >= 300:
         sys.exit(f"writing secret {TOKEN_SECRET}: HTTP {status} {text[:200]}")
-    for old in json.loads(must("GET", "/users/tokens/list")):
-        if old.get("label") == "nubank-upload" and not token.startswith(old["token_prefix"]):
-            must("DELETE", f"/users/tokens/delete/{old['token_prefix']}")
     print(f"{TOKEN_SECRET} holds a new token")
+for old in json.loads(must("GET", "/users/tokens/list")):
+    if old.get("label") in TOKEN_LABELS and not token.startswith(old["token_prefix"]):
+        must("DELETE", f"/users/tokens/delete/{old['token_prefix']}")
+        print(f"removed the old token {old['label']}")
 
-account("BRIQ", "sure_account_id")
-set_variable("briq")
-publish("f/finance/briq")
-
+for script in json.loads(must("GET", f"{w}/scripts/list?path_start=f/finance/&include_without_main=true")):
+    if script["path"] not in {f"f/finance/{name}" for name in published}:
+        must("POST", f"{w}/scripts/delete/p/{script['path']}")
+        print(f"removed {script['path']}")
 for exists, method, delete in [
     ("scripts/exists/p/f/banks/nubank", "POST", "scripts/delete/p/f/banks/nubank"),
     *[(f"variables/exists/f/banks/{name}", "DELETE", f"variables/delete/f/banks/{name}")

@@ -1,18 +1,18 @@
-# The address the Shortcut posts Nubank statements and Briq.mx exports to; the code is nubank_upload.py.
+# The address the Shortcut posts files to; the code is sure_import.py. nubank.lab.alamst.me is the address the Shortcut used before and keeps working.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: nubank-upload
+  name: sure-import
   annotations:
     lab.alamst.me/releases: none
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: nubank-upload
+      app.kubernetes.io/name: sure-import
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: nubank-upload
+        app.kubernetes.io/name: sure-import
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -20,9 +20,9 @@ spec:
         runAsUser: 10001
         seccompProfile: { type: RuntimeDefault }
       containers:
-        - name: nubank-upload
+        - name: sure-import
           image: python:3.13.17-slim
-          command: [python, /app/nubank_upload.py]
+          command: [python, /app/sure_import.py]
           env:
             - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
           ports:
@@ -44,7 +44,7 @@ spec:
             - { name: secrets, mountPath: /secrets, readOnly: true }
       volumes:
         - name: app
-          configMap: { name: nubank-upload }
+          configMap: { name: sure-import }
         - name: secrets
           projected:
             sources:
@@ -52,23 +52,23 @@ spec:
                   name: nubank-import
                   items: [{ key: UPLOAD_TOKEN, path: UPLOAD_TOKEN }]
               - secret:
-                  name: nubank-upload-token
+                  name: sure-import-token
                   items: [{ key: WINDMILL_TOKEN, path: WINDMILL_TOKEN }]
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: nubank-upload
+  name: sure-import
 spec:
   selector:
-    app.kubernetes.io/name: nubank-upload
+    app.kubernetes.io/name: sure-import
   ports:
     - { name: http, port: 80, targetPort: http }
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: nubank-upload
+  name: sure-import
 spec:
   ingressClassName: traefik
   tls:
@@ -81,7 +81,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: nubank-upload
+                name: sure-import
                 port:
                   name: http
     - host: import.lab.alamst.me
@@ -91,6 +91,6 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: nubank-upload
+                name: sure-import
                 port:
                   name: http

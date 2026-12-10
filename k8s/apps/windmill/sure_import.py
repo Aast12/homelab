@@ -1,4 +1,4 @@
-"""POST /import[?dry_run] with X-Token and a Nubank statement PDF or a Briq.mx CSV (raw body or multipart): imports it through Windmill."""
+"""POST /import[?dry_run] with X-Token and a file (raw body or multipart): the Windmill script f/finance/sure_import imports it."""
 
 import base64
 import email.parser
@@ -11,12 +11,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BYTES = 25 * 1024 * 1024
-CSV_MAX_BYTES = 1024 * 1024
 WAIT_SECONDS = 600
 WINDMILL = "http://windmill-app:8000/api/w/homelab"
 SECRETS = "/secrets"
-SCRIPTS = {"pdf": "f/finance/nubank", "csv": "f/finance/briq"}
-CSV_HEADER = b"Fecha,Descripcion,Cantidad,Saldo"
+SCRIPT = "f/finance/sure_import"
 
 
 def secret(name: str) -> str:
@@ -37,32 +35,23 @@ def windmill(method: str, path: str, deadline: float, body: dict | None = None) 
         return r.read().decode()
 
 
-def kind_of(data: bytes) -> str | None:
-    if data.startswith(b"%PDF"):
-        return "pdf"
-    first_line = data.removeprefix(b"\xef\xbb\xbf").split(b"\n", 1)[0].removesuffix(b"\r")
-    return "csv" if first_line == CSV_HEADER else None
-
-
 def upload_from_request(ctype: str, body: bytes) -> tuple[str, bytes]:
-    if ctype.startswith("multipart/form-data"):
-        msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
-            f"Content-Type: {ctype}\r\n\r\n".encode() + body)
-        for part in msg.iter_parts():
-            data = part.get_payload(decode=True) or b""
-            if kind := kind_of(data):
-                return kind, data
-        raise ValueError("no PDF or Briq.mx CSV in the upload")
-    if not (kind := kind_of(body)):
-        raise ValueError("the upload is neither a PDF nor a Briq.mx CSV")
-    return kind, body
+    """The filename (empty when none is given) and bytes of the file in a request."""
+    if not ctype.startswith("multipart/form-data"):
+        return "", body
+    msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(f"Content-Type: {ctype}\r\n\r\n".encode() + body)
+    parts = list(msg.iter_parts())
+    part = next((p for p in parts if p.get_filename()), parts[0] if parts else None)
+    if part is None:
+        raise ValueError("no file in the upload")
+    return part.get_filename() or "", part.get_payload(decode=True) or b""
 
 
-def import_file(kind: str, data: bytes, dry_run: bool, deadline: float) -> tuple[int, str]:
+def import_file(filename: str, data: bytes, dry_run: bool, deadline: float) -> tuple[int, str]:
     job = ""
     try:
-        job = windmill("POST", f"/jobs/run/p/{SCRIPTS[kind]}", deadline,
-                       {kind: base64.b64encode(data).decode(), "dry_run": dry_run}).strip()
+        job = windmill("POST", f"/jobs/run/p/{SCRIPT}", deadline,
+                       {"file": base64.b64encode(data).decode(), "filename": filename, "dry_run": dry_run}).strip()
         while time.monotonic() < deadline:
             done = json.loads(windmill("GET", f"/jobs_u/completed/get_result_maybe/{job}", deadline))
             if done["completed"]:
@@ -73,7 +62,7 @@ def import_file(kind: str, data: bytes, dry_run: bool, deadline: float) -> tuple
         if done["success"]:
             return 200, done["result"]
         error = (done["result"] or {}).get("error") or {}
-        if error.get("name") == "StatementError":
+        if error.get("name") == "Refused":
             return 422, f"Not imported: {error.get('message')}"
         reason = error.get("message")
     except (OSError, ValueError, KeyError) as e:
@@ -114,18 +103,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             size = 0
         if not 0 < size <= MAX_BYTES:
-            return self.reply(413, "send one PDF or CSV of at most 25 MB")
+            return self.reply(413, "send one file of at most 25 MB")
         body = self.rfile.read(size)
         if len(body) != size:
             return self.reply(400, "incomplete upload")
         try:
-            kind, data = upload_from_request(self.headers.get("Content-Type", ""), body)
+            filename, data = upload_from_request(self.headers.get("Content-Type", ""), body)
         except ValueError as e:
             return self.reply(422, f"Not imported: {e}")
-        if kind == "csv" and len(data) > CSV_MAX_BYTES:
-            return self.reply(413, "send a CSV of at most 1 MiB")
         dry_run = "dry_run" in urllib.parse.parse_qs(url.query, keep_blank_values=True)
-        self.reply(*import_file(kind, data, dry_run, deadline))
+        self.reply(*import_file(filename, data, dry_run, deadline))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# Runs on every `lab.sh apply windmill`: workspace, folder, variables, the Nubank and Briq scripts and their upload token (see publish.py).
+# Runs on every `lab.sh apply windmill`: workspace, folder, variables, the finance scripts and the upload token (see publish.py).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -14,7 +14,7 @@ rules:
     verbs: [create]
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [nubank-upload-token]
+    resourceNames: [sure-import-token]
     verbs: [get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -50,14 +50,6 @@ spec:
             - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
             - name: SUPERADMIN_SECRET
               valueFrom: { secretKeyRef: { name: windmill-superadmin, key: SUPERADMIN_SECRET } }
-            - name: SURE_API_KEY
-              valueFrom: { secretKeyRef: { name: nubank-import, key: SURE_API_KEY } }
-            - name: NUBANK_DEBIT
-              valueFrom: { secretKeyRef: { name: nubank-import, key: NUBANK_DEBIT } }
-            - name: NUBANK_CREDIT
-              valueFrom: { secretKeyRef: { name: nubank-import, key: NUBANK_CREDIT } }
-            - name: BRIQ
-              valueFrom: { secretKeyRef: { name: nubank-import, key: BRIQ } }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits:   { memory: 128Mi }
@@ -68,8 +60,14 @@ spec:
           volumeMounts:
             - { name: app, mountPath: /app, readOnly: true }
             - { name: script, mountPath: /script, readOnly: true }
+            - { name: sources, mountPath: /sources, readOnly: true }
       volumes:
         - name: app
           configMap: { name: windmill-publish }
         - name: script
-          configMap: { name: nubank-script }
+          configMap: { name: finance-scripts }
+        - name: sources
+          projected:
+            sources:
+              - secret: { name: nubank-import }
+              - secret: { name: briq-import }

@@ -6,10 +6,13 @@
 import sys
 import types
 import unittest
-from unittest.mock import patch
 from decimal import Decimal
+from unittest.mock import patch
 
 from f.finance import nubank as ni
+from f.finance.importer import Refused
+
+PDF = b"%PDF-1.4 statement"
 
 DEBIT = """
                                                                              Ana Ejemplo
@@ -64,20 +67,22 @@ CREDIT = """
 
 class Debit(unittest.TestCase):
     def setUp(self):
-        self.st = ni.parse(DEBIT)
+        self.st = ni.from_text(DEBIT, PDF)
 
     def test_reads_period_balance_and_account(self):
-        self.assertEqual((self.st.kind, self.st.account_ref), ("debit", "00011112222"))
-        self.assertEqual(str(self.st.period_start), "2026-09-01")
-        self.assertEqual(str(self.st.period_end), "2026-09-30")
+        self.assertEqual((self.st.kind, self.st.ref, self.st.label), ("debit", "00011112222", "Cuenta Nu (débito)"))
+        self.assertEqual((str(self.st.start), str(self.st.end)), ("2026-09-01", "2026-09-30"))
         self.assertEqual(self.st.balance, Decimal("1209.75"))
 
+    def test_goes_to_the_debit_variable_and_a_depository_account(self):
+        self.assertEqual((self.st.source, self.st.setting, self.st.account_types), ("nubank", "nubank_debit", ("depository",)))
+        self.assertEqual(self.st.purchases, [])
+
     def test_skips_cajita_moves_and_adds_interest(self):
-        names = [t.name for t in self.st.transactions]
-        self.assertEqual(names, ["Cajero N1 Retiro de efectivo", "Juan Ejemplo Renta",
-                                 "EMPRESA SA traspaso", "Rendimientos Cuenta Nu"])
+        self.assertEqual([t.name for t in self.st.transactions], [
+            "Cajero N1 Retiro de efectivo", "Juan Ejemplo Renta", "EMPRESA SA traspaso", "Rendimientos Cuenta Nu"])
         self.assertEqual([t.amount for t in self.st.transactions],
-                         [Decimal("234.80"), Decimal("65.70"), Decimal("-500.00"), Decimal("-10.25")])
+                         [Decimal("-234.80"), Decimal("-65.70"), Decimal("500.00"), Decimal("10.25")])
 
     def test_details_become_notes_and_stop_at_page_footer(self):
         cajero, renta, empresa, _ = self.st.transactions
@@ -85,28 +90,39 @@ class Debit(unittest.TestCase):
         self.assertEqual(renta.notes, "Transferencia SPEI, Hora: 10:00:00, Enviado a BANCO.")
         self.assertEqual(empresa.notes, "")
 
+    def test_the_statement_is_filed_with_its_checked_balances_and_the_closing_is_a_valuation(self):
+        st = self.st.statement
+        self.assertEqual((st.file, st.name, str(st.start), str(st.end), st.opening, st.closing), (
+            PDF, "Nu Débito 2026-09-01 a 2026-09-30.pdf", "2026-09-01", "2026-09-30", Decimal("1000.00"), Decimal("1209.75")))
+        v = self.st.valuation
+        self.assertEqual((str(v.date), v.amount, v.notes), (
+            "2026-09-30", Decimal("1209.75"), "Saldo según estado de cuenta Nu 2026-09-01 a 2026-09-30"))
+
     def test_refuses_a_statement_that_does_not_add_up(self):
-        with self.assertRaises(ni.StatementError):
-            ni.parse(DEBIT.replace("-$65.70", "-$65.71"))
+        with self.assertRaisesRegex(Refused, "does not add up"):
+            ni.from_text(DEBIT.replace("-$65.70", "-$65.71"), PDF)
 
 
 class Credit(unittest.TestCase):
     def setUp(self):
-        self.st = ni.parse(CREDIT)
+        self.st = ni.from_text(CREDIT, PDF)
 
     def test_reads_card_period_and_balance(self):
-        self.assertEqual((self.st.kind, self.st.account_ref), ("credit", "1234"))
-        self.assertEqual((str(self.st.period_start), str(self.st.period_end)), ("2026-09-06", "2026-10-05"))
+        self.assertEqual((self.st.kind, self.st.ref, self.st.label), ("credit", "1234", "Tarjeta de crédito ••1234"))
+        self.assertEqual((str(self.st.start), str(self.st.end)), ("2026-09-06", "2026-10-05"))
         self.assertEqual(self.st.balance, Decimal("350.00"))
+
+    def test_goes_to_the_credit_variable_and_a_credit_card_account(self):
+        self.assertEqual((self.st.source, self.st.setting, self.st.account_types), ("nubank", "nubank_credit", ("credit_card",)))
 
     def test_rows_dates_and_signs(self):
         rows = [(str(t.date), t.name, t.amount) for t in self.st.transactions]
         self.assertEqual(rows, [
-            ("2026-09-06", "Tienda A Meses - 5/6", Decimal("50.00")),     # instalment: charge date
-            ("2026-09-10", "Cafe Ejemplo", Decimal("75.00")),
-            ("2026-09-10", "Cafe Ejemplo", Decimal("75.00")),
-            ("2026-10-06", "IVA sobre intereses", Decimal("5.00")),       # charged after the cut-off
-            ("2026-10-05", "¡Gracias por tu pago!", Decimal("-400.00")),
+            ("2026-09-06", "Tienda A Meses - 5/6", Decimal("-50.00")),     # instalment: charge date
+            ("2026-09-10", "Cafe Ejemplo", Decimal("-75.00")),
+            ("2026-09-10", "Cafe Ejemplo", Decimal("-75.00")),
+            ("2026-10-06", "IVA sobre intereses", Decimal("-5.00")),       # charged after the cut-off
+            ("2026-10-05", "¡Gracias por tu pago!", Decimal("400.00")),
         ])
         self.assertEqual(self.st.transactions[0].notes, "Tarjeta virtual **** 9999")
         self.assertEqual(self.st.transactions[-1].notes, "Abono (con cuenta Nu)")
@@ -114,11 +130,26 @@ class Credit(unittest.TestCase):
     def test_identical_rows_get_distinct_stable_ids(self):
         ids = [t.external_id for t in self.st.transactions]
         self.assertEqual(len(set(ids)), len(ids))
-        self.assertEqual(ids, [t.external_id for t in ni.parse(CREDIT).transactions])
+        self.assertEqual(ids, [t.external_id for t in ni.from_text(CREDIT, PDF).transactions])
+
+    def test_the_opening_balance_is_left_to_sure(self):
+        self.assertIsNone(self.st.statement.opening)
+        self.assertEqual((self.st.statement.name, self.st.valuation.amount), ("Nu Crédito 2026-09-06 a 2026-10-05.pdf", Decimal("350.00")))
 
     def test_refuses_a_statement_that_does_not_add_up(self):
-        with self.assertRaises(ni.StatementError):
-            ni.parse(CREDIT.replace("+$200.00", "+$205.00"))
+        with self.assertRaisesRegex(Refused, "does not add up"):
+            ni.from_text(CREDIT.replace("+$200.00", "+$205.00"), PDF)
+
+
+class Ids(unittest.TestCase):
+    def test_ids_are_the_ones_earlier_imports_wrote(self):
+        self.assertEqual([t.external_id for t in ni.from_text(DEBIT, PDF).transactions], [
+            "nu-debit-52bff038eb6cd8a74278360f", "nu-debit-d57b3006c2389380b82e2fc6",
+            "nu-debit-f4049cad3c742affd1f18783", "nu-debit-e4ff092126af554608b2f4d4"])
+        self.assertEqual([t.external_id for t in ni.from_text(CREDIT, PDF).transactions], [
+            "nu-credit-8b0bda55da73a5cdcf324be2", "nu-credit-b00ace36bd74061e42624ec9",
+            "nu-credit-d924a79896d4e3230af4e926", "nu-credit-c24bc3f23f37764bdfd3348b",
+            "nu-credit-943ac562673e382e0d2aab9c"])
 
 
 class WrappedYearsAndRevolvingBalance(unittest.TestCase):
@@ -127,7 +158,7 @@ class WrappedYearsAndRevolvingBalance(unittest.TestCase):
                                 " 10 SEP               Juan Ejemplo Renta").replace(
             "-$65.70\n", "-$65.70\n 2026\n", 1)
         self.assertIn(" 10 SEP               Juan", wrapped)
-        st = ni.parse(wrapped)
+        st = ni.from_text(wrapped, PDF)
         self.assertEqual([t.name for t in st.transactions].count("Juan Ejemplo Renta"), 1)
         self.assertEqual(st.transactions[0].notes, "Comisión N1 $34.80")
 
@@ -138,124 +169,95 @@ class WrappedYearsAndRevolvingBalance(unittest.TestCase):
             " 16 SEP 2026    16 SEP 2026     Crédito de saldo revolvente | RFC: S.I.  -$900.00\n"
             " 05 OCT 2026    06 OCT 2026     ¡Gracias").replace("Total de abonos      -$400.00",
                                                             "Total de abonos      -$1,300.00")
-        st = ni.parse(text)
+        st = ni.from_text(text, PDF)
         self.assertNotIn("Saldo revolvente", [t.name for t in st.transactions])
         self.assertNotIn("Crédito de saldo revolvente", [t.name for t in st.transactions])
         self.assertEqual(len(st.transactions), 5)
 
 
-class FakeSure:
-    """Records every call; answers the statement upload with `read` (None: no statement API)."""
+class Check(unittest.TestCase):
+    debit = {"statement_ref": "00011112222", "sure_account_id": "x"}
+    credit = {"statement_ref": "1234", "sure_account_id": "x", "primary_holder": "Ana Ejemplo"}
 
-    def __init__(self, read=None, duplicate=False, statement_status=None):
-        self.calls, self.read, self.duplicate, self.statement_status = [], read, duplicate, statement_status
+    def test_the_configured_account_is_accepted(self):
+        self.assertIsNone(ni.check(ni.from_text(DEBIT, PDF), self.debit))
+        self.assertIsNone(ni.check(ni.from_text(CREDIT, PDF), self.credit))
 
-    def upload_statement(self, account, filename, pdf):
-        self.calls.append(("POST statement", filename))
-        if self.read is None or self.statement_status:
-            raise RuntimeError(f"statement API HTTP {self.statement_status or 404}")
-        return 201, {"data": {"id": "st1", "account": {"id": account}, "read_from": ["pdf_text"], **self.read},
-                     "meta": {"duplicate": self.duplicate}}
+    def test_the_holder_is_compared_without_case_or_extra_spaces(self):
+        self.assertIsNone(ni.check(ni.from_text(CREDIT, PDF), {**self.credit, "primary_holder": "  ANA   ejemplo "}))
 
-    def call(self, method, path, body=None, **_):
-        self.calls.append((method, path, body))
-        return 201, {"data": {}}
+    def test_a_statement_of_another_account_is_refused(self):
+        for fixture, setting in ((DEBIT, self.debit), (CREDIT, self.credit)):
+            for ref in ("9999", "", None, 1234, "00011112222 ", "1234 "):
+                with self.subTest(fixture=fixture[:20], ref=ref), self.assertRaisesRegex(Refused, "configured Nubank"):
+                    ni.check(ni.from_text(fixture, PDF), {**setting, "statement_ref": ref})
+        with self.assertRaisesRegex(Refused, "configured Nubank"):
+            ni.check(ni.from_text(DEBIT, PDF), {"sure_account_id": "x"})
 
+    def test_a_credit_card_shared_with_another_holder_is_refused(self):
+        for holder in ("Another Person", "", None, 5, "Ana"):
+            with self.subTest(holder=holder), self.assertRaisesRegex(Refused, "cardholder"):
+                ni.check(ni.from_text(CREDIT, PDF), {**self.credit, "primary_holder": holder})
+        with self.assertRaisesRegex(Refused, "cardholder"):
+            ni.check(ni.from_text(CREDIT, PDF), {"statement_ref": "1234", "sure_account_id": "x"})
 
-class FileStatement(unittest.TestCase):
-    target = {"statement_ref": "00011112222", "sure_account_id": "00000000-0000-4000-8000-000000000001"}
-
-    def run_import(self, sure):
-        return ni.import_statement(ni.parse(DEBIT), b"%PDF", sure, self.target)
-
-    def test_sure_reads_first_and_we_correct_what_it_got_wrong_or_left_blank(self):
-        sure = FakeSure(read={"period_start_on": None, "period_end_on": None,
-                              "opening_balance": "1000.0", "closing_balance": "1209.7"})
-        result = self.run_import(sure)
-        self.assertEqual(sure.calls[0], ("POST statement", "Nu Débito 2026-09-01 a 2026-09-30.pdf"))
-        self.assertEqual([c[0] for c in sure.calls[2:]], ["POST"] * (len(sure.calls) - 2))   # transactions, balance
-        method, path, body = sure.calls[1]
-        self.assertEqual((method, path), ("PATCH", "/api/v1/account_statements/st1"))
-        self.assertEqual(body, {"expected_account_id": self.target["sure_account_id"], "statement": {"period_start_on": "2026-09-01", "period_end_on": "2026-09-30",
-                                              "closing_balance": "1209.75", "currency": "MXN"}})
-        self.assertEqual(result["statement"]["corrected"]["closing_balance"], ["1209.7", "1209.75"])
-        self.assertNotIn("opening_balance", result["statement"]["corrected"])   # 1000.0 == 1000.00
-        text = ni.render(ni.parse(DEBIT), result)
-        self.assertIn("Sure leyó (pdf_text): saldo inicial 1000.0, saldo final 1209.7", text)
-        self.assertIn("inicio vacío → 2026-09-01", text)
-
-    def test_nothing_to_correct_writes_nothing_more(self):
-        sure = FakeSure(read={"period_start_on": "2026-09-01", "period_end_on": "2026-09-30",
-                              "opening_balance": "1000.00", "closing_balance": "1209.75"}, duplicate=True)
-        result = self.run_import(sure)
-        self.assertNotIn("PATCH", [c[0] for c in sure.calls])
-        self.assertEqual(result["statement"]["filed"], "ya estaba")
-        self.assertIn("Corregido con lo nuestro: nada", ni.render(ni.parse(DEBIT), result))
-
-    def test_filing_errors_stop_the_import_before_writing_transactions(self):
-        for status in (404, 503):
-            with self.subTest(status=status):
-                sure = FakeSure(statement_status=status)
-                with self.assertRaisesRegex(RuntimeError, str(status)):
-                    self.run_import(sure)
-                self.assertEqual(len(sure.calls), 1)
-
-    def test_missing_statement_id_stops_the_import(self):
-        sure = FakeSure(read={"id": None})
-        with self.assertRaisesRegex(RuntimeError, "filed statement ID"):
-            self.run_import(sure)
-        self.assertEqual(len(sure.calls), 1)
-
-    def test_different_statement_owner_is_rejected_before_upload(self):
-        for fixture in (DEBIT, CREDIT):
-            st = ni.parse(fixture)
-            sure = FakeSure(read={})
-            with self.subTest(kind=st.kind), self.assertRaisesRegex(ni.StatementError, "configured Nubank"):
-                ni.import_statement(st, b"%PDF", sure, {**self.target, "statement_ref": "9999", "primary_holder": "Ana Ejemplo"})
-            self.assertEqual(sure.calls, [])
-
-    def test_credit_suffix_shared_by_another_holder_is_rejected(self):
-        sure = FakeSure(read={})
-        with self.assertRaisesRegex(ni.StatementError, "cardholder"):
-            ni.import_statement(ni.parse(CREDIT), b"%PDF", sure, {
-                **self.target, "statement_ref": "1234", "primary_holder": "Another Person"})
-        self.assertEqual(sure.calls, [])
-
-    def test_filed_pdf_must_belong_to_the_selected_account(self):
-        for account in (None, {"id": "another"}):
-            sure = FakeSure(read={"account": account}, duplicate=True)
-            with self.subTest(account=account), self.assertRaisesRegex(ni.StatementError, "filed PDF"):
-                self.run_import(sure)
-            self.assertEqual(len(sure.calls), 1)
-
-    def test_credit_card_opening_is_left_to_sure(self):
-        st = ni.parse(CREDIT)
-        self.assertIsNone(st.opening)
-        self.assertNotIn("opening_balance", ni.statement_fields(st))
+    def test_a_credit_statement_that_names_no_single_holder_is_refused(self):
+        two = CREDIT.replace("Tarjeta titular: Ana Ejemplo", "Tarjeta titular: Ana Ejemplo\n                     Tarjeta titular: Otra Persona")
+        st = ni.from_text(two, PDF)
+        self.assertEqual(st.holder, "")
+        with self.assertRaisesRegex(Refused, "cardholder"):
+            ni.check(st, {**self.credit, "primary_holder": ""})
 
 
-class WindmillScript(unittest.TestCase):
-    def test_native_file_preview_validates_totals_without_credentials(self):
-        pdf = b"%PDF-fixture"
-        with patch.object(ni, "pdf_text", return_value=DEBIT) as extract, \
-                patch.object(ni.urllib.request, "urlopen") as http:
-            self.assertIn("Movimientos: 4", ni.main(pdf, dry_run=True))
-            extract.assert_called_once_with(pdf)
-            http.assert_not_called()
+class Claims(unittest.TestCase):
+    def test_a_pdf_whose_text_is_a_nubank_statement_is_claimed(self):
+        for text in (DEBIT, CREDIT):
+            with patch.object(ni, "pdf_text", return_value=text):
+                self.assertTrue(ni.claims(PDF, "statement.pdf"))
+                self.assertTrue(ni.claims(PDF, ""))
 
-    def test_invalid_file_fails_the_run_before_contacting_sure(self):
-        with patch.object(ni.urllib.request, "urlopen") as http:
-            with self.assertRaises(ni.StatementError):
-                ni.main(b"not a PDF")
-            http.assert_not_called()
+    def test_a_pdf_of_anything_else_is_not_claimed(self):
+        with patch.object(ni, "pdf_text", return_value="Estado de cuenta de otro banco"):
+            self.assertFalse(ni.claims(PDF, "statement.pdf"))
 
-    def test_a_damaged_pdf_is_a_statement_error(self):
+    def test_bytes_that_are_not_a_pdf_are_not_claimed_without_reading_them(self):
+        with patch.object(ni, "pdf_text") as extract:
+            for data in (b"", b"hello", b" %PDF-1.4", b"x" + PDF, b"Fecha,Descripcion,Cantidad,Saldo\n"):
+                self.assertFalse(ni.claims(data, "statement.pdf"))
+            extract.assert_not_called()
+
+    def test_the_text_is_read_once_for_claiming_and_parsing(self):
+        pages = [types.SimpleNamespace(extract_text=lambda extraction_mode: DEBIT)]
         errors = types.SimpleNamespace(PyPdfError=type("PyPdfError", (Exception,), {}))
+        reads = []
+
+        def reader(stream):
+            reads.append(stream)
+            return types.SimpleNamespace(pages=pages)
+        ni.pdf_text.cache_clear()
+        with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(errors=errors, PdfReader=reader)}):
+            self.assertTrue(ni.claims(PDF, ""))
+            self.assertEqual(ni.parse(PDF).kind, "debit")
+        self.assertEqual(len(reads), 1)
+
+    def test_a_damaged_pdf_is_refused_as_not_readable(self):
+        errors = types.SimpleNamespace(PyPdfError=type("PyPdfError", (Exception,), {}))
+
         def reader(_):
             raise errors.PyPdfError("Stream has ended unexpectedly")
+        ni.pdf_text.cache_clear()
         with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(errors=errors, PdfReader=reader)}):
-            with self.assertRaisesRegex(ni.StatementError, "not a readable PDF"):
-                ni.pdf_text(b"%PDF-1.4 x")
+            for call in (ni.claims, lambda data, name: ni.parse(data)):
+                with self.assertRaisesRegex(Refused, "not a readable PDF"):
+                    call(b"%PDF-1.4 x", "x.pdf")
+
+    def test_a_pdf_over_25_mib_is_refused(self):
+        with self.assertRaisesRegex(Refused, "at most 25 MiB"):
+            ni.claims(b"%PDF-" + b"x" * ni.MAX_BYTES, "statement.pdf")
+
+    def test_text_that_is_not_a_statement_is_refused_by_parse(self):
+        with self.assertRaisesRegex(Refused, "not a Nubank"):
+            ni.from_text("hello", PDF)
 
 
 if __name__ == "__main__":
