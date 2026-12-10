@@ -29,15 +29,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def call(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, str]:
+def http(url: str, method: str, body: dict | None, token: str, context: ssl.SSLContext | None = None) -> tuple[int, str]:
     req = urllib.request.Request(
-        API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": "Bearer " + (token or os.environ["SUPERADMIN_SECRET"]), "Content-Type": "application/json"})
+        url, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + token,
+                 "Content-Type": "application/merge-patch+json" if method == "PATCH" else "application/json"})
     try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as r:
+        with urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=context)).open(req, timeout=30) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
+
+
+def call(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, str]:
+    return http(API + path, method, body, token or os.environ["SUPERADMIN_SECRET"])
 
 
 def must(method: str, path: str, body: dict | None = None) -> str:
@@ -48,15 +53,7 @@ def must(method: str, path: str, body: dict | None = None) -> str:
 
 
 def kube(method: str, path: str, body: dict | None = None) -> tuple[int, str]:
-    req = urllib.request.Request(
-        SECRETS + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": "Bearer " + open(f"{SA}/token").read(),
-                 "Content-Type": "application/merge-patch+json" if method == "PATCH" else "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=f"{SA}/ca.crt")) as r:
-            return r.status, r.read().decode()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+    return http(SECRETS + path, method, body, open(f"{SA}/token").read(), ssl.create_default_context(cafile=f"{SA}/ca.crt"))
 
 
 def can_run_script(token: str) -> bool:
@@ -82,7 +79,8 @@ account("NUBANK_CREDIT", "statement_ref", "sure_account_id", "primary_holder")
 deadline = time.monotonic() + 900
 while True:
     try:
-        if call("GET", "/users/whoami")[0] == 200:
+        status, text = call("GET", "/users/whoami")
+        if status == 200:
             break
     except OSError:
         pass
@@ -93,6 +91,16 @@ while True:
 if must("POST", "/workspaces/exists", {"id": WORKSPACE}) != "true":
     must("POST", "/workspaces/create", {"id": WORKSPACE, "name": "Homelab"})
 w = f"/w/{WORKSPACE}"
+
+# the upload token acts as this user, so a workspace someone created in the UI must gain it as admin
+email = json.loads(text)["email"]
+member = next((u for u in json.loads(must("GET", f"{w}/users/list")) if u["email"] == email), None)
+if member is None:
+    must("POST", f"{w}/workspaces/add_user", {"email": email, "is_admin": True})
+    print(f"{email} added to {WORKSPACE} as admin")
+elif not member["is_admin"]:
+    must("POST", f"{w}/users/update/{member['username']}", {"is_admin": True})
+    print(f"{email} made admin of {WORKSPACE}")
 
 if must("GET", f"{w}/folders/exists/banks") != "true":
     must("POST", f"{w}/folders/create", {"name": "banks"})
