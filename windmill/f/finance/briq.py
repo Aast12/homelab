@@ -1,15 +1,16 @@
 """Import a Briq.mx transaction export (CSV) into Sure.
 
-Sure's account balance is the sum of the posted rows: cash in Briq plus the
-principal invested in campaigns. Deposits, interest and yield are income;
-withheld tax and fees are expenses; an investment moves money from Briq cash
-into a campaign and is not posted. Any other row type fails the import until
-it is added here.
+Deposits, interest and yield are income transactions; withheld tax and fees
+are expense transactions. An investment in a campaign is a purchase of one
+manual security, BRIQMX, at price 1, so Sure's account shows the cash in Briq
+and one holding for the money in campaigns, not one per project. Any other row
+type fails the import until it is added here.
 
-The running balance is checked before anything is written, and every
-transaction carries a stable external id (date, description, amount and how
-many identical rows came before it), so importing the same file again, or a
-later export with more rows, creates only the new ones.
+The running balance is checked before anything is written. Every transaction
+carries a stable external id (date, description, amount and how many identical
+rows came before it). Trades have none, so the account's BRIQMX trades are
+counted by date and amount first. Importing the same file again, or a later
+export with more rows, creates only the new ones.
 
 Windmill entry point: f/finance/briq.
 """
@@ -24,14 +25,14 @@ import io
 import json
 import re
 import uuid
+from collections import Counter
 from decimal import Decimal
 
 from f.finance.nubank import SURE_URL, StatementError, Sure, bank_variable, post_transactions
 
 MAX_BYTES = 1024 * 1024
 SOURCE = "briq"
-# Sure ignores transactions on property, vehicle, other asset and other liability accounts
-ACCOUNT_TYPES = ("investment", "depository")
+TICKER = "BRIQMX"
 HEADER = ["Fecha", "Descripcion", "Cantidad", "Saldo"]
 MONTHS = {m: i + 1 for i, m in enumerate("ene feb mar abr may jun jul ago sep oct nov dic".split())}
 DATE = re.compile(rf"([0-9]{{2}}) ({'|'.join(MONTHS)}) ([0-9]{{4}})")
@@ -61,6 +62,10 @@ class Row:
     @property
     def posted(self) -> bool:
         return self.kind != "investment" and self.amount != 0
+
+    @property
+    def traded(self) -> bool:
+        return self.kind == "investment" and self.amount != 0
 
     def __str__(self) -> str:
         return f"{self.date} | {self.description} | {self.amount}"
@@ -127,18 +132,42 @@ def import_rows(rows: list[Row], sure: Sure, account: str) -> tuple[int, int]:
     } for r in rows if r.posted))
 
 
-def render(rows: list[Row], counts: tuple[int, int] | None) -> str:
-    posted = [r for r in rows if r.posted]
-    net = sum((r.amount for r in posted), Decimal("0.00"))
-    investments = sum(r.kind == "investment" for r in rows)
-    lines = [f"Briq.mx, {rows[0].date} a {rows[-1].date}",
-             f"Movimientos: {len(posted)} registrados, {investments} inversiones en campañas no registradas",
-             f"Saldo en efectivo: ${rows[-1].balance:,}",
-             f"Cambio en la cuenta de Sure: {'-' if net < 0 else '+'}${abs(net):,}"]
+def existing_trades(sure: Sure, account: str) -> Counter:
+    """How many BRIQMX trades the account has for each (date, quantity)."""
+    found, page = Counter(), 1
+    while True:
+        _, res = sure.call("GET", f"/api/v1/trades?account_id={account}&per_page=100&page={page}")
+        found.update((t["date"], Decimal(t["qty"]))
+                     for t in res["trades"] if t["security"]["ticker"] == TICKER)
+        if page >= res["pagination"]["total_pages"]:
+            return found
+        page += 1
+
+
+def import_trades(rows: list[Row], sure: Sure, account: str) -> tuple[int, int]:
+    """Buy BRIQMX for each investment, skipping the ones Sure already has (the n-th identical row needs n trades)."""
+    have, seen, created = existing_trades(sure, account), Counter(), 0
+    for r in rows:
+        if not r.traded:
+            continue
+        key = (r.date.isoformat(), -r.amount)
+        seen[key] += 1
+        if seen[key] > have[key]:
+            sure.call("POST", "/api/v1/trades", {"trade": {
+                "account_id": account, "date": key[0], "type": "buy", "qty": str(key[1]), "price": "1",
+                "manual_ticker": TICKER, "currency": "MXN"}})
+            created += 1
+    return created, sum(seen.values()) - created
+
+
+def render(rows: list[Row], counts: tuple[tuple[int, int], tuple[int, int]] | None) -> str:
+    lines = [f"Briq.mx, {rows[0].date} a {rows[-1].date}", f"Saldo en efectivo: ${rows[-1].balance:,}"]
     if counts:
-        lines += [f"Nuevos en Sure: {counts[0]}", f"Ya estaban: {counts[1]}"]
+        for label, new_word, (new, old) in zip(("Movimientos", "Inversiones"), ("nuevos", "nuevas"), counts):
+            lines.append(f"{label}: {new} {new_word}, {old} ya estaban")
     else:
-        lines.append("(prueba: no se escribió nada en Sure)")
+        lines += [f"Movimientos: {sum(r.posted for r in rows)}", f"Inversiones: {sum(r.traded for r in rows)}",
+                  "(prueba: no se escribió nada en Sure)"]
     return "\n".join(lines) + "\n"
 
 
@@ -150,7 +179,7 @@ def main(csv: bytes, dry_run: bool = False) -> str:
     account = str(uuid.UUID(json.loads(bank_variable("briq"))["sure_account_id"]))
     sure = Sure(SURE_URL, bank_variable("sure_api_key"))
     _, found = sure.call("GET", f"/api/v1/accounts/{account}")
-    if found.get("account_type") not in ACCOUNT_TYPES:
-        raise StatementError(f"The Sure account is of type {found.get('account_type')}; it must be Investment or Depository, "
-                             "or Sure ignores the transactions")
-    return render(rows, import_rows(rows, sure, account))
+    if found.get("account_type") != "investment":
+        raise StatementError(f"The Sure account is of type {found.get('account_type')}; it must be Investment, "
+                             "or Sure refuses the investments")
+    return render(rows, (import_rows(rows, sure, account), import_trades(rows, sure, account)))

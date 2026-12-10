@@ -6,6 +6,7 @@
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from f.finance import briq
 from f.finance.nubank import SURE_URL, StatementError
@@ -29,18 +30,38 @@ def export(rows=ROWS, header=HEADER, eol="\n", encoding="utf-8") -> bytes:
 
 
 class FakeSure:
-    """Answers 201 for an external id it has not seen and 200 for one it has, as Sure does.
+    """Answers 201 for a transaction external id it has not seen and 200 for one it has, as Sure does.
 
-    `calls` holds the transactions posted; `gets` the account lookups."""
+    `posts` holds every write in order, `calls` its transactions and `trade_calls` its trades; `gets` the
+    lookups. `trades` is what Sure holds: seed it, and `page_size` and `fail_trade_at` (the number of
+    trades after which a trade write fails) shape the answers."""
 
     def __init__(self, account_type="investment"):
-        self.calls, self.gets, self.ids, self.account_type = [], [], set(), account_type
+        self.posts, self.gets, self.ids, self.account_type = [], [], set(), account_type
+        self.trades, self.page_size, self.fail_trade_at = [], 100, None
+
+    calls = property(lambda self: [c for c in self.posts if c[1] == "/api/v1/transactions"])
+    trade_calls = property(lambda self: [c for c in self.posts if c[1] == "/api/v1/trades"])
 
     def call(self, method, path, body=None, **_):
         if method == "GET":
             self.gets.append(path)
-            return 200, {"account_type": self.account_type}
-        self.calls.append((method, path, body))
+            url = urlsplit(path)
+            if url.path != "/api/v1/trades":
+                return 200, {"account_type": self.account_type}
+            query = {k: int(v[0]) if v[0].isdigit() else v[0] for k, v in parse_qs(url.query).items()}
+            size = min(self.page_size, query["per_page"])
+            first = (query["page"] - 1) * size
+            return 200, {"trades": self.trades[first:first + size], "pagination": {
+                "page": query["page"], "per_page": size, "total_count": len(self.trades),
+                "total_pages": -(-len(self.trades) // size)}}
+        self.posts.append((method, path, body))
+        if path == "/api/v1/trades":
+            if self.fail_trade_at == len(self.trades):
+                raise RuntimeError("Sure POST /api/v1/trades: HTTP 500")
+            trade = body["trade"]
+            self.trades.append({"date": trade["date"], "qty": trade["qty"], "security": {"ticker": trade["manual_ticker"]}})
+            return 201, {"data": {}}
         key = body["transaction"]["external_id"]
         status = 200 if key in self.ids else 201
         self.ids.add(key)
@@ -87,7 +108,8 @@ class Parse(unittest.TestCase):
         self.assertEqual([r.amount for r in briq.parse(export(rows))], [Decimal(x) for x in ("100.00", 0, 0, 0)])
         out, sure, *_ = run(export(rows))
         self.assertEqual([b["transaction"]["name"] for _, _, b in sure.calls], ["Depósito desde cuenta de banco"])
-        self.assertEqual(out.splitlines()[1], "Movimientos: 1 registrados, 1 inversiones en campañas no registradas")
+        self.assertEqual(sure.trade_calls, [])
+        self.assertEqual(out.splitlines()[2:], ["Movimientos: 1 nuevos, 0 ya estaban", "Inversiones: 0 nuevas, 0 ya estaban"])
 
     def test_every_month_abbreviation(self):
         for number, month in enumerate("ene feb mar abr may jun jul ago sep oct nov dic".split(), start=1):
@@ -106,7 +128,7 @@ class Refusals(unittest.TestCase):
         sure = FakeSure()
         with self.assertRaises(StatementError):
             run(data, sure)
-        self.assertEqual(sure.calls, [])
+        self.assertEqual(sure.posts, [])
 
     def test_a_balance_that_does_not_add_up_names_the_row(self):
         wrong = list(ROWS)
@@ -259,7 +281,7 @@ class Ids(unittest.TestCase):
 
 
 class Import(unittest.TestCase):
-    def test_posts_every_row_but_investments_like_nubank_does(self):
+    def test_posts_every_row_but_investments_as_transactions_like_nubank_does(self):
         out, sure, read, client = run(export())
         rows = {r.description: r for r in briq.parse(export())}
         calls = [body["transaction"] for _, _, body in sure.calls]
@@ -276,53 +298,95 @@ class Import(unittest.TestCase):
         client.assert_called_once_with(SURE_URL, "key")
         self.assertEqual([c.args[0] for c in read.call_args_list], ["briq", "sure_api_key"])
 
+    def test_each_investment_is_a_buy_of_briqmx_at_price_one_after_the_transactions(self):
+        _, sure, *_ = run(export())
+        self.assertEqual([("POST", "/api/v1/trades", {"trade": {
+            "account_id": ACCOUNT, "date": date, "type": "buy", "qty": qty, "price": "1",
+            "manual_ticker": "BRIQMX", "currency": "MXN"}}) for date, qty in (("2026-11-02", "2.00"), ("2026-11-05", "4900.00"))],
+            sure.trade_calls)
+        self.assertEqual([p for _, p, _ in sure.posts], ["/api/v1/transactions"] * 5 + ["/api/v1/trades"] * 2)
+
     def test_the_account_is_the_uuid_of_the_variable(self):
         upper = ACCOUNT.upper()
         _, sure, *_ = run(export(), account=f'{{"sure_account_id": "{upper}"}}')
         self.assertEqual({b["transaction"]["account_id"] for _, _, b in sure.calls}, {ACCOUNT})
+        self.assertEqual({b["trade"]["account_id"] for _, _, b in sure.trade_calls}, {ACCOUNT})
+        self.assertIn(f"account_id={ACCOUNT}&", sure.gets[-1])
 
     def test_sending_a_file_again_or_a_later_one_creates_only_the_new_rows(self):
         sure = FakeSure()
-        self.assertIn("Nuevos en Sure: 5\nYa estaban: 0", run(export(), sure)[0])
-        self.assertIn("Nuevos en Sure: 0\nYa estaban: 5", run(export(), sure)[0])
+        self.assertEqual(run(export(), sure)[0].splitlines()[2:], [
+            "Movimientos: 5 nuevos, 0 ya estaban", "Inversiones: 2 nuevas, 0 ya estaban"])
+        self.assertEqual(run(export(), sure)[0].splitlines()[2:], [
+            "Movimientos: 0 nuevos, 5 ya estaban", "Inversiones: 0 nuevas, 2 ya estaban"])
         later = ROWS + ["03 dic 2026,Depósito desde cuenta de banco,10.00,133.50",
                         "03 dic 2026,Inversión en campaña Casa Ejemplo - Campaña 8,-10.00,123.50"]
-        self.assertIn("Nuevos en Sure: 1\nYa estaban: 5", run(export(later), sure)[0])
+        self.assertEqual(run(export(later), sure)[0].splitlines()[2:], [
+            "Movimientos: 1 nuevos, 5 ya estaban", "Inversiones: 1 nuevas, 2 ya estaban"])
+        self.assertEqual(len(sure.trades), 3)
 
-    def test_the_summary_says_range_cash_and_change_in_the_account(self):
-        out = run(export())[0]
-        self.assertEqual(out.splitlines()[:4], [
-            "Briq.mx, 2026-11-02 a 2026-11-20",
-            "Movimientos: 5 registrados, 2 inversiones en campañas no registradas",
-            "Saldo en efectivo: $123.50",
-            "Cambio en la cuenta de Sure: +$5,025.50"])
+    def test_trades_the_account_already_has_are_not_posted_again_across_pages(self):
+        def trade(date, qty, ticker="BRIQMX"):
+            return {"date": date, "qty": qty, "security": {"ticker": ticker}}
+        sure = FakeSure()
+        sure.page_size = 1
+        sure.trades = [trade("2026-11-02", "2.0"), trade("2026-11-05", "4900", "OTRO"), trade("2026-11-05", "4900.00")]
+        out, sure, *_ = run(export(), sure)
+        self.assertEqual(sure.trade_calls, [])
+        self.assertEqual([g for g in sure.gets if "/trades" in g][-1].rsplit("=", 1)[1], "3")
+        self.assertIn("Inversiones: 0 nuevas, 2 ya estaban", out)
 
-    def test_only_investment_and_depository_accounts_are_written_to(self):
-        for account_type in ("investment", "depository"):
-            with self.subTest(account_type=account_type):
-                _, sure, *_ = run(export(), FakeSure(account_type))
-                self.assertEqual(len(sure.calls), 5)
-                self.assertEqual(sure.gets, [f"/api/v1/accounts/{ACCOUNT}"])
+    def test_trades_of_another_security_or_date_or_amount_do_not_count(self):
+        sure = FakeSure()
+        sure.trades = [{"date": "2026-11-05", "qty": "4900.00", "security": {"ticker": "OTRO"}},
+                       {"date": "2026-11-06", "qty": "4900.00", "security": {"ticker": "BRIQMX"}},
+                       {"date": "2026-11-02", "qty": "2.01", "security": {"ticker": "BRIQMX"}}]
+        _, sure, *_ = run(export(), sure)
+        self.assertEqual([b["trade"]["qty"] for _, _, b in sure.trade_calls], ["2.00", "4900.00"])
+
+    def test_identical_investments_on_one_day_are_matched_by_how_many_the_account_has(self):
+        def day(count):
+            return ["01 dic 2026,Depósito desde cuenta de banco,300.00,300.00"] + [
+                f"01 dic 2026,Inversión en campaña Casa Ejemplo,-100.00,{200 - 100 * n}.00" for n in range(count)]
+        sure = FakeSure()
+        self.assertIn("Inversiones: 2 nuevas, 0 ya estaban", run(export(day(2)), sure)[0])
+        self.assertIn("Inversiones: 1 nuevas, 2 ya estaban", run(export(day(3)), sure)[0])
+        self.assertIn("Inversiones: 0 nuevas, 3 ya estaban", run(export(day(3)), sure)[0])
+        self.assertEqual([(t["date"], t["qty"]) for t in sure.trades], [("2026-12-01", "100.00")] * 3)
+
+    def test_a_failure_part_way_through_the_trades_is_finished_by_sending_the_file_again(self):
+        sure = FakeSure()
+        sure.fail_trade_at = 1
+        with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+            run(export(), sure)
+        self.assertEqual([t["qty"] for t in sure.trades], ["2.00"])
+        sure.fail_trade_at = None
+        out, *_ = run(export(), sure)
+        self.assertEqual(out.splitlines()[2:], ["Movimientos: 0 nuevos, 5 ya estaban", "Inversiones: 1 nuevas, 1 ya estaban"])
+        self.assertEqual([t["qty"] for t in sure.trades], ["2.00", "4900.00"])
+
+    def test_the_summary_says_range_and_cash(self):
+        self.assertEqual(run(export())[0].splitlines()[:2], ["Briq.mx, 2026-11-02 a 2026-11-20", "Saldo en efectivo: $123.50"])
+
+    def test_only_an_investment_account_is_written_to(self):
+        _, sure, *_ = run(export(), FakeSure("investment"))
+        self.assertEqual((len(sure.calls), len(sure.trade_calls)), (5, 2))
+        self.assertEqual(sure.gets[0], f"/api/v1/accounts/{ACCOUNT}")
 
     def test_any_other_account_type_is_refused_before_anything_is_written(self):
-        for account_type in ("other_asset", "property", "credit_card", "loan", "", None):
+        for account_type in ("depository", "other_asset", "property", "credit_card", "loan", "", None):
             with self.subTest(account_type=account_type):
                 sure = FakeSure(account_type)
-                with self.assertRaisesRegex(StatementError, f"type {account_type}; it must be Investment or Depository"):
+                with self.assertRaisesRegex(StatementError, f"type {account_type}; it must be Investment,"):
                     run(export(), sure)
-                self.assertEqual(sure.calls, [])
-
-    def test_a_loss_is_shown_with_its_sign(self):
-        rows = ["01 dic 2026,Depósito desde cuenta de banco,10.00,10.00",
-                "02 dic 2026,Comisión de Briq.mx de Casa Ejemplo,-4.00,6.00",
-                "03 dic 2026,Retención de ISR de intereses de Casa Ejemplo,-9.00,-3.00"]
-        self.assertIn("Cambio en la cuenta de Sure: -$3.00", run(export(rows))[0])
+                self.assertEqual(sure.posts, [])
+                self.assertEqual(sure.gets, [f"/api/v1/accounts/{ACCOUNT}"])
 
     def test_dry_run_reads_no_variable_and_writes_nothing(self):
         out, sure, read, client = run(export(), dry_run=True)
-        self.assertIn("(prueba: no se escribió nada en Sure)", out)
-        self.assertIn("Cambio en la cuenta de Sure: +$5,025.50", out)
-        self.assertEqual(sure.calls, [])
+        self.assertEqual(out.splitlines()[1:], ["Saldo en efectivo: $123.50", "Movimientos: 5", "Inversiones: 2",
+                                                "(prueba: no se escribió nada en Sure)"])
+        self.assertEqual((sure.posts, sure.gets), ([], []))
         read.assert_not_called()
         client.assert_not_called()
 
@@ -333,7 +397,7 @@ class Import(unittest.TestCase):
                 sure = FakeSure()
                 with self.assertRaises((ValueError, KeyError, AttributeError, TypeError)):
                     run(export(), sure, account=value)
-                self.assertEqual(sure.calls, [])
+                self.assertEqual(sure.posts, [])
 
 
 if __name__ == "__main__":

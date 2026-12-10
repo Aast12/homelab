@@ -48,7 +48,7 @@ before posting transactions.
 
 ### Set up Briq.mx
 
-1. In Sure, create the Briq.mx account as type **Investment**, balance 0, currency MXN. Sure ignores transactions on property, vehicle, other asset and other liability accounts; this import accepts only Investment and Depository. The first file you import must start with the account's first Briq.mx row.
+1. In Sure, create the Briq.mx account as type **Investment**, balance 0, currency MXN. The import refuses any other type, because Sure takes investments only as trades on an Investment account. The first file you import must start with the account's first Briq.mx row.
 2. Copy the account's UUID from its URL.
 3. In Infisical (project `homelab`, environment `prod`, folder `/nubank`), add `BRIQ` with the value `{"sure_account_id":"<uuid>"}`. Do this before the next step: without it `k8s/lab.sh apply windmill` waits and then skips Windmill.
 4. Run `k8s/lab.sh apply windmill`.
@@ -66,11 +66,11 @@ Check it:
   ```
 
   Each answers `HTTP 200` and ends its summary with `(prueba: no se escribió nada en Sure)`. A dry run does not read `BRIQ` or the account; the first real import checks both and refuses before writing.
-- After the first real import, the account's balance in Sure is the cash (`Saldo` of the newest row) plus the money in campaigns.
+- After the first real import, Sure shows the cash (`Saldo` of the newest row, Briq.mx's “Saldo disponible”) and one holding, `BRIQMX`, for the money in campaigns (Briq.mx's “Valor actual de tu portafolio”). The account's balance is their sum.
 
 ### Briq.mx rows
 
-Sure’s balance for the account is the sum of the posted rows: the cash in Briq plus the principal invested in campaigns.
+Sure’s account must be of type Investment. It shows the cash in Briq.mx and one holding, `BRIQMX`, for the principal invested in campaigns, not one holding per project.
 
 | Row | Sign | In Sure |
 |---|---|---|
@@ -79,16 +79,16 @@ Sure’s balance for the account is the sum of the posted rows: the cash in Briq
 | `Rendimiento generado durante el fondeo de una campaña` | + | Income |
 | `Retención de ISR de intereses de <campaign>` | − | Expense |
 | `Comisión de Briq.mx de <campaign>` | − | Expense |
-| `Inversión en campaña <campaign>` | − | Not posted: the money moves into a campaign and stays yours |
+| `Inversión en campaña <campaign>` | − | A purchase of the `BRIQMX` holding: quantity is the amount, price 1 |
 
 - Rows come newest first, as Briq.mx exports them. The file may be UTF-8 or Windows-1252 and at most 1 MiB.
-- A zero amount on one of these rows is accepted and not posted.
+- A zero amount on one of these rows is accepted and not posted or bought.
 - Any other row, or one of these with the other sign, fails the whole import with the row’s text and writes nothing. The first principal repayment and a withdrawal are such rows: send the row’s text to get it added.
 - The `Saldo` column is checked from the oldest row to the newest; a row that does not follow from the one before it fails the import too.
-- Each row has a stable ID, so sending the same file again, or a longer one, adds only the new rows, and a failed import can simply be sent again.
+- Sending the same file again, or a longer one, adds only the new rows, and a failed import can simply be sent again. Transactions have a stable ID. Purchases have none, so the import counts the account's `BRIQMX` purchases by date and amount and buys only the investments beyond them.
 - Import every month’s file: each starts from the previous month’s cash.
 
-Recovery: after a wrong `BRIQ` value, fix it in Infisical and apply again. Rows posted into a wrong account are deleted in Sure; they have the source `briq`.
+Recovery: after a wrong `BRIQ` value, fix it in Infisical and apply again. Rows posted into a wrong account are deleted in Sure; the transactions have the source `briq`, and the purchases are the `BRIQMX` trades.
 
 ### Send a file from the iPhone or the Mac
 
