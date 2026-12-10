@@ -1,8 +1,9 @@
-"""Makes Windmill ready for the Nubank import; safe to run again.
+"""Makes Windmill ready for the Sure imports; safe to run again.
 
-Creates the homelab workspace and the banks folder, keeps the folder's
-variables equal to the nubank-import Secret, publishes f/banks/nubank, and
-keeps the Secret nubank-upload-token holding a token that can only run it.
+Creates the homelab workspace and the finance folder, keeps the folder's
+variables equal to the nubank-import Secret, publishes f/finance/nubank and
+f/finance/briq, removes what an earlier install left in the banks folder, and
+keeps the Secret nubank-upload-token holding a token that can only run them.
 """
 
 import base64
@@ -16,12 +17,17 @@ import urllib.request
 
 API = "http://windmill-app:8000/api"
 WORKSPACE = "homelab"
-SCRIPT = "f/banks/nubank"
-SCOPES = [f"jobs:run:scripts:{SCRIPT}"]
+SCRIPTS = {
+    "f/finance/nubank": ("nubank.py", "Import a Nubank statement into Sure",
+                         "Validate a statement PDF and import its transactions and closing valuation."),
+    "f/finance/briq": ("briq.py", "Import a Briq.mx export into Sure",
+                       "Validate a transaction CSV and import its rows."),
+}
+SCOPES = [f"jobs:run:scripts:{path}" for path in SCRIPTS]
 SA = "/var/run/secrets/kubernetes.io/serviceaccount"
 SECRETS = "https://kubernetes.default.svc/api/v1/namespaces/windmill/secrets"
 TOKEN_SECRET = "nubank-upload-token"
-VARIABLES = {"sure_api_key": "SURE_API_KEY", "nubank_debit": "NUBANK_DEBIT", "nubank_credit": "NUBANK_CREDIT"}
+VARIABLES = {"sure_api_key": "SURE_API_KEY", "nubank_debit": "NUBANK_DEBIT", "nubank_credit": "NUBANK_CREDIT", "briq": "BRIQ"}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -75,6 +81,7 @@ if not os.environ["SURE_API_KEY"].strip():
     sys.exit("SURE_API_KEY is empty")
 account("NUBANK_DEBIT", "statement_ref", "sure_account_id")
 account("NUBANK_CREDIT", "statement_ref", "sure_account_id", "primary_holder")
+account("BRIQ", "sure_account_id")
 
 deadline = time.monotonic() + 900
 while True:
@@ -102,34 +109,41 @@ elif not member["is_admin"]:
     must("POST", f"{w}/users/update/{member['username']}", {"is_admin": True})
     print(f"{email} made admin of {WORKSPACE}")
 
-if must("GET", f"{w}/folders/exists/banks") != "true":
-    must("POST", f"{w}/folders/create", {"name": "banks"})
+if must("GET", f"{w}/folders/exists/finance") != "true":
+    must("POST", f"{w}/folders/create", {"name": "finance"})
 
 for name, env in VARIABLES.items():
-    if must("GET", f"{w}/variables/exists/f/banks/{name}") == "true":
-        must("POST", f"{w}/variables/update/f/banks/{name}", {"value": os.environ[env], "is_secret": True})
+    if must("GET", f"{w}/variables/exists/f/finance/{name}") == "true":
+        must("POST", f"{w}/variables/update/f/finance/{name}", {"value": os.environ[env], "is_secret": True})
     else:
         must("POST", f"{w}/variables/create",
-             {"path": f"f/banks/{name}", "value": os.environ[env], "is_secret": True,
+             {"path": f"f/finance/{name}", "value": os.environ[env], "is_secret": True,
               "description": "From the nubank-import Secret; k8s/lab.sh apply windmill refreshes it"})
-    print(f"f/banks/{name} set from {env}")
+    print(f"f/finance/{name} set from {env}")
 
-wanted = {
-    "summary": "Import a Nubank statement into Sure",
-    "description": "Validate a statement PDF and import its transactions and closing valuation.",
-    "content": open("/script/nubank.py").read(),
-    "visible_to_runner_only": True,
-}
-status, text = call("GET", f"{w}/scripts/get/p/{SCRIPT}")
-if status not in (200, 404):
-    sys.exit(f"GET {w}/scripts/get/p/{SCRIPT}: HTTP {status} {text[:200]}")
-current = json.loads(text) if status == 200 else {}
-if all(current.get(k) == v for k, v in wanted.items()):
-    print(f"{SCRIPT} is up to date")
-else:
-    must("POST", f"{w}/scripts/create", {
-        **wanted, "path": SCRIPT, "language": "python3", **({"parent_hash": current["hash"]} if current else {})})
-    print(f"{SCRIPT} published")
+for path, (file, summary, description) in SCRIPTS.items():
+    wanted = {"summary": summary, "description": description, "content": open(f"/script/{file}").read(),
+              "visible_to_runner_only": True}
+    status, text = call("GET", f"{w}/scripts/get/p/{path}")
+    if status not in (200, 404):
+        sys.exit(f"GET {w}/scripts/get/p/{path}: HTTP {status} {text[:200]}")
+    current = json.loads(text) if status == 200 else {}
+    if all(current.get(k) == v for k, v in wanted.items()):
+        print(f"{path} is up to date")
+    else:
+        must("POST", f"{w}/scripts/create", {
+            **wanted, "path": path, "language": "python3", **({"parent_hash": current["hash"]} if current else {})})
+        print(f"{path} published")
+
+for exists, method, delete in [
+    ("scripts/exists/p/f/banks/nubank", "POST", "scripts/delete/p/f/banks/nubank"),
+    *[(f"variables/exists/f/banks/{name}", "DELETE", f"variables/delete/f/banks/{name}")
+      for name in ("sure_api_key", "nubank_debit", "nubank_credit")],
+    ("folders/exists/banks", "DELETE", "folders/delete/banks"),
+]:
+    if must("GET", f"{w}/{exists}") == "true":
+        must(method, f"{w}/{delete}")
+        print(f"removed {delete}")
 
 status, text = kube("GET", "/" + TOKEN_SECRET)
 if status not in (200, 404):

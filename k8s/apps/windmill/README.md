@@ -4,8 +4,8 @@ The official Helm chart runs the Community server and one worker. PostgreSQL hol
 encrypted variables, script versions, queued inputs and run history; it is the only volume.
 `k8s/lab.sh apply windmill` installs it, creates the database password and the `windmill-superadmin`
 Secret once, and runs the `windmill-publish` job, which creates the `homelab` workspace, publishes the
-scripts and keeps the Secret `nubank-upload-token`: a token that can only run `f/banks/nubank` and read
-its runs, which the upload service uses (`kubectl -n windmill logs job/windmill-publish`).
+scripts and keeps the Secret `nubank-upload-token`: a token that can only run `f/finance/nubank` and `f/finance/briq` and read
+their runs, which the upload service uses (`kubectl -n windmill logs job/windmill-publish`).
 
 The first dashboard login is `admin@windmill.dev` / `changeme`: replace it.
 

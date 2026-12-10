@@ -1,7 +1,10 @@
 import json
+import pathlib
 import sys
 import unittest
 from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(pathlib.Path(__file__).parents[1]))
 
 settings = {k: "fixture" for k in ("ADMIN_USER", "ADMIN_PASSWORD", "SONARR_API_KEY",
                                     "RADARR_API_KEY", "LIDARR_API_KEY", "PROWLARR_API_KEY")}

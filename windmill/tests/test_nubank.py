@@ -3,11 +3,15 @@
     cd windmill && python -m unittest discover -s tests
 """
 
+import pathlib
+import sys
 import unittest
 from unittest.mock import patch
 from decimal import Decimal
 
-from f.banks import nubank as ni
+sys.path.insert(0, str(pathlib.Path(__file__).parents[1]))
+
+from f.finance import nubank as ni
 
 DEBIT = """
                                                                              Ana Ejemplo

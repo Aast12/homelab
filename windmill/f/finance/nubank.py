@@ -14,7 +14,7 @@ Each statement is checked against its own summary before anything is written,
 and every transaction carries a stable external id, so importing the same PDF
 again changes nothing.
 
-Windmill entry point: f/banks/nubank.
+Windmill entry point: f/finance/nubank.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ MONTHS = {m: i + 1 for i, m in enumerate(
 DATE = r"(\d{2}) ([A-Z]{3}) (\d{4})"
 AMOUNT = r"([+-])\$([\d,]+\.\d{2})"
 SOURCE = "nubank"
+SURE_URL = "http://sure-web.finance.svc.cluster.local"
 
 
 class StatementError(Exception):
@@ -414,7 +415,7 @@ def render(st: Statement, result: dict | None) -> str:
 
 def bank_variable(name: str) -> str:
     request = urllib.request.Request(
-        f"{os.environ['BASE_INTERNAL_URL']}/api/w/{os.environ['WM_WORKSPACE']}/variables/get_value/f/banks/{name}",
+        f"{os.environ['BASE_INTERNAL_URL']}/api/w/{os.environ['WM_WORKSPACE']}/variables/get_value/f/finance/{name}",
         headers={"Authorization": "Bearer " + os.environ["WM_TOKEN"]})
     with urllib.request.urlopen(request, timeout=10) as response:
         return json.load(response)
@@ -429,6 +430,6 @@ def main(pdf: bytes, dry_run: bool = False) -> str:
         return render(statement, None)
 
     target = json.loads(bank_variable(f"nubank_{statement.kind}"))
-    sure = Sure("http://sure-web.finance.svc.cluster.local", bank_variable("sure_api_key"))
+    sure = Sure(SURE_URL, bank_variable("sure_api_key"))
     result = import_statement(statement, pdf, sure, target)
     return render(statement, result)

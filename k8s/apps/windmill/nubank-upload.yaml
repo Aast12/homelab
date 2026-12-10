@@ -1,4 +1,4 @@
-# The address the iPhone Shortcut posts statements to; the code is nubank_upload.py.
+# The address the Shortcut posts Nubank statements and Briq.mx exports to; the code is nubank_upload.py.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -72,9 +72,19 @@ metadata:
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [nubank.lab.alamst.me]
+    - hosts: [nubank.lab.alamst.me, import.lab.alamst.me]
   rules:
     - host: nubank.lab.alamst.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: nubank-upload
+                port:
+                  name: http
+    - host: import.lab.alamst.me
       http:
         paths:
           - path: /

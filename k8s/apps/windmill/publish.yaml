@@ -1,4 +1,4 @@
-# Runs on every `lab.sh apply windmill`: workspace, folder, variables, the Nubank script and its upload token (see publish.py).
+# Runs on every `lab.sh apply windmill`: workspace, folder, variables, the Nubank and Briq scripts and their upload token (see publish.py).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -56,6 +56,8 @@ spec:
               valueFrom: { secretKeyRef: { name: nubank-import, key: NUBANK_DEBIT } }
             - name: NUBANK_CREDIT
               valueFrom: { secretKeyRef: { name: nubank-import, key: NUBANK_CREDIT } }
+            - name: BRIQ
+              valueFrom: { secretKeyRef: { name: nubank-import, key: BRIQ } }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits:   { memory: 128Mi }

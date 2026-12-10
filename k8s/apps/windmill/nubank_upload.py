@@ -1,4 +1,4 @@
-"""POST /import[?dry_run] with X-Token and a statement PDF (raw body or multipart): imports it through Windmill."""
+"""POST /import[?dry_run] with X-Token and a Nubank statement PDF or a Briq.mx CSV (raw body or multipart): imports it through Windmill."""
 
 import base64
 import email.parser
@@ -14,6 +14,8 @@ MAX_BYTES = 25 * 1024 * 1024
 WAIT_SECONDS = 600
 WINDMILL = "http://windmill-app:8000/api/w/homelab"
 SECRETS = "/secrets"
+SCRIPTS = {"pdf": "f/finance/nubank", "csv": "f/finance/briq"}
+CSV_HEADER = b"Fecha,Descripcion,Cantidad,Saldo"
 
 
 def secret(name: str) -> str:
@@ -34,25 +36,32 @@ def windmill(method: str, path: str, deadline: float, body: dict | None = None) 
         return r.read().decode()
 
 
-def pdf_from_request(ctype: str, body: bytes) -> bytes:
+def kind_of(data: bytes) -> str | None:
+    if data.startswith(b"%PDF"):
+        return "pdf"
+    first_line = data.removeprefix(b"\xef\xbb\xbf").split(b"\n", 1)[0].removesuffix(b"\r")
+    return "csv" if first_line == CSV_HEADER else None
+
+
+def upload_from_request(ctype: str, body: bytes) -> tuple[str, bytes]:
     if ctype.startswith("multipart/form-data"):
         msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
             f"Content-Type: {ctype}\r\n\r\n".encode() + body)
         for part in msg.iter_parts():
             data = part.get_payload(decode=True) or b""
-            if data.startswith(b"%PDF"):
-                return data
-        raise ValueError("no PDF in the upload")
-    if not body.startswith(b"%PDF"):
-        raise ValueError("the upload is not a PDF")
-    return body
+            if kind := kind_of(data):
+                return kind, data
+        raise ValueError("no PDF or Briq.mx CSV in the upload")
+    if not (kind := kind_of(body)):
+        raise ValueError("the upload is neither a PDF nor a Briq.mx CSV")
+    return kind, body
 
 
-def import_statement(pdf: bytes, dry_run: bool, deadline: float) -> tuple[int, str]:
+def import_file(kind: str, data: bytes, dry_run: bool, deadline: float) -> tuple[int, str]:
     job = ""
     try:
-        job = windmill("POST", "/jobs/run/p/f/banks/nubank", deadline,
-                       {"pdf": base64.b64encode(pdf).decode(), "dry_run": dry_run}).strip()
+        job = windmill("POST", f"/jobs/run/p/{SCRIPTS[kind]}", deadline,
+                       {kind: base64.b64encode(data).decode(), "dry_run": dry_run}).strip()
         while time.monotonic() < deadline:
             done = json.loads(windmill("GET", f"/jobs_u/completed/get_result_maybe/{job}", deadline))
             if done["completed"]:
@@ -104,16 +113,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             size = 0
         if not 0 < size <= MAX_BYTES:
-            return self.reply(413, "send one PDF of at most 25 MB")
+            return self.reply(413, "send one PDF or CSV of at most 25 MB")
         body = self.rfile.read(size)
         if len(body) != size:
             return self.reply(400, "incomplete upload")
         try:
-            pdf = pdf_from_request(self.headers.get("Content-Type", ""), body)
+            kind, data = upload_from_request(self.headers.get("Content-Type", ""), body)
         except ValueError as e:
             return self.reply(422, f"Not imported: {e}")
         dry_run = "dry_run" in urllib.parse.parse_qs(url.query, keep_blank_values=True)
-        self.reply(*import_statement(pdf, dry_run, deadline))
+        self.reply(*import_file(kind, data, dry_run, deadline))
 
 
 if __name__ == "__main__":

@@ -22,9 +22,11 @@ up = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(up)
 
 PDF = b"%PDF-1.4 statement"
+CSV = "Fecha,Descripcion,Cantidad,Saldo\n01 dic 2026,Depósito desde cuenta de banco,1.00,1.00\n".encode()
 TOKEN = "windmill-token"
 JOB = uuid.uuid4().hex
-SUBMIT = "/api/w/homelab/jobs/run/p/f/banks/nubank"
+NUBANK = "/api/w/homelab/jobs/run/p/f/finance/nubank"
+BRIQ = "/api/w/homelab/jobs/run/p/f/finance/briq"
 POLL = f"/api/w/homelab/jobs_u/completed/get_result_maybe/{JOB}"
 DONE = {"started": True, "success": True, "completed": True, "result": "imported\n"}
 
@@ -40,7 +42,7 @@ class Clock:
 
 
 class FakeWindmill(BaseHTTPRequestHandler):
-    """Answers only the exact submit and poll paths; `polls_left` polls say the job still runs."""
+    """Answers only the exact submit paths and the poll path; `polls_left` polls say the job still runs."""
 
     clock = Clock()
     requests = []
@@ -62,7 +64,7 @@ class FakeWindmill(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeWindmill.requests.append(("POST", self.path, self.headers["Authorization"]))
-        if self.path != SUBMIT:
+        if self.path not in (NUBANK, BRIQ):
             return self.reply("", 404)
         if FakeWindmill.redirect:
             return self.reply("", 302, "/api/w/homelab/elsewhere")
@@ -138,8 +140,36 @@ class Upload(unittest.TestCase):
     def test_raw_pdf_is_imported_and_answered_as_text(self):
         self.assertEqual(self.post(), (200, "imported\n"))
         auth = "Bearer " + TOKEN
-        self.assertEqual(FakeWindmill.requests, [("POST", SUBMIT, auth), ("GET", POLL, auth), ("GET", POLL, auth)])
+        self.assertEqual(FakeWindmill.requests, [("POST", NUBANK, auth), ("GET", POLL, auth), ("GET", POLL, auth)])
         self.assertEqual(FakeWindmill.submitted, [{"pdf": base64.b64encode(PDF).decode(), "dry_run": False}])
+
+    def test_a_briq_csv_goes_to_the_briq_script_whatever_its_line_endings_or_bom(self):
+        for csv in (CSV, CSV.replace(b"\n", b"\r\n"), b"\xef\xbb\xbf" + CSV, CSV.replace(b"\n", b"\r\n", 1),
+                    CSV.split(b"\n")[0]):
+            FakeWindmill.requests, FakeWindmill.submitted, FakeWindmill.polls_left = [], [], 1
+            with self.subTest(csv=csv[:40]):
+                self.assertEqual(self.post(csv, headers={"Content-Type": "text/csv"}), (200, "imported\n"))
+                self.assertEqual(FakeWindmill.requests[0], ("POST", BRIQ, "Bearer " + TOKEN))
+                self.assertEqual(FakeWindmill.submitted, [{"csv": base64.b64encode(csv).decode(), "dry_run": False}])
+
+    def test_the_content_decides_not_the_content_type(self):
+        self.post(CSV, headers={"Content-Type": "application/pdf"})
+        self.post(PDF, headers={"Content-Type": "text/csv"})
+        self.assertEqual([r[1] for r in FakeWindmill.requests if r[0] == "POST"], [BRIQ, NUBANK])
+
+    def test_dry_run_reaches_the_briq_script(self):
+        self.post(CSV, path="/import?dry_run")
+        self.assertEqual(FakeWindmill.submitted[0]["dry_run"], True)
+
+    def test_multipart_csv_part_is_found_with_its_bytes_unchanged(self):
+        csv = CSV.replace("Depósito".encode(), "Depósito".encode("cp1252")).replace(b"\n", b"\r\n")
+        form = (b'--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n'
+                b'--b\r\nContent-Disposition: form-data; name="file"; filename="briq.csv"\r\n'
+                b'Content-Type: text/csv\r\n\r\n' + csv + b'\r\n--b--\r\n')
+        status, _ = self.post(form, headers={"Content-Type": "multipart/form-data; boundary=b"})
+        self.assertEqual(status, 200)
+        self.assertEqual(FakeWindmill.requests[0][1], BRIQ)
+        self.assertEqual(base64.b64decode(FakeWindmill.submitted[0]["csv"]), csv)
 
     def test_multipart_pdf_part_is_found(self):
         form = (b'--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n'
@@ -180,8 +210,15 @@ class Upload(unittest.TestCase):
         for length in ("0", "abc", "-5", str(up.MAX_BYTES + 1)):
             self.assertEqual(self.post(length=length)[0], 413)
 
-    def test_not_a_pdf(self):
-        self.assertEqual(self.post(b"hello")[0], 422)
+    def test_neither_a_pdf_nor_a_briq_csv(self):
+        header = b"Fecha,Descripcion,Cantidad,Saldo"
+        for body in (b"hello", b" %PDF-1.4", b"x" + PDF, b"\n" + CSV, b"\r\n" + CSV, b"fecha,descripcion,cantidad,saldo\n",
+                     header + b",Otra\n", header + b" \n", b"\xef\xbb\xbf\xef\xbb\xbf" + CSV, b"Fecha,Descripcion,Cantidad\n",
+                     b"id," + header + b"\n", b"Fecha;Descripcion;Cantidad;Saldo\n", b"1\n" + CSV, b"\xff" + CSV):
+            with self.subTest(body=body[:40]):
+                status, text = self.post(body)
+                self.assertEqual(status, 422)
+                self.assertTrue(text.startswith("Not imported: "), text)
         form = b'--b\r\nContent-Disposition: form-data; name="f"\r\n\r\nhello\r\n--b--\r\n'
         self.assertEqual(self.post(form, headers={"Content-Type": "multipart/form-data; boundary=b"})[0], 422)
         self.assertEqual(self.post(b"x", headers={"Content-Type": "multipart/form-data"})[0], 422)
@@ -190,12 +227,14 @@ class Upload(unittest.TestCase):
     def test_failed_jobs(self):
         fail = lambda name: {"completed": True, "success": False,
                              "result": {"error": {"name": name, "message": "why"}}}
-        FakeWindmill.result = fail("StatementError")
-        self.assertEqual(self.post(), (422, "Not imported: why"))
-        FakeWindmill.result = fail("RuntimeError")
-        self.assertEqual(self.post(), (502, f"Import did not finish: why (Windmill job {JOB})"))
-        FakeWindmill.result = {"completed": True, "success": False, "result": None}
-        self.assertEqual(self.post()[0], 502)
+        for body in (PDF, CSV):
+            with self.subTest(body=body[:6]):
+                FakeWindmill.result = fail("StatementError")
+                self.assertEqual(self.post(body), (422, "Not imported: why"))
+                FakeWindmill.result = fail("RuntimeError")
+                self.assertEqual(self.post(body), (502, f"Import did not finish: why (Windmill job {JOB})"))
+                FakeWindmill.result = {"completed": True, "success": False, "result": None}
+                self.assertEqual(self.post(body)[0], 502)
 
     def test_a_job_that_never_finishes_is_not_polled_past_the_deadline(self):
         FakeWindmill.polls_left = 10**6
@@ -223,7 +262,7 @@ class Upload(unittest.TestCase):
     def test_redirects_from_windmill_are_not_followed(self):
         FakeWindmill.redirect = True
         self.assertEqual(self.post()[0], 502)
-        self.assertEqual(FakeWindmill.requests, [("POST", SUBMIT, "Bearer " + TOKEN)])
+        self.assertEqual(FakeWindmill.requests, [("POST", NUBANK, "Bearer " + TOKEN)])
 
 
 if __name__ == "__main__":

@@ -1,20 +1,26 @@
 # Homelab workspace
 
 Scripts live under `f/`. `k8s/lab.sh apply windmill` creates the workspace `homelab` and publishes
-the Nubank script in it, so nothing is set up by hand in the Windmill interface. Each script also gets a
-place in the PostgreSQL job queue and a run page. Add the next bank as another script under `f/banks/`.
+the Sure import scripts in it, so nothing is set up by hand in the Windmill interface. Each script also gets a
+place in the PostgreSQL job queue and a run page. Add the next source as another script under `f/finance/`.
 
-## Nubank statements
+## Sure imports
 
-The iPhone Shortcut sends a
-statement PDF to `https://nubank.lab.alamst.me/import`; a small service there starts the `f/banks/nubank`
-job and replies with its result.
+One Shortcut sends a file to `https://import.lab.alamst.me/import` (`https://nubank.lab.alamst.me/import` still works).
+A small service there reads the file, starts the matching job in Windmill and replies with its result:
+
+| The file | Job | Imports |
+|---|---|---|
+| Starts with `%PDF` | `f/finance/nubank` | A Nubank México statement, debit account or credit card. |
+| First line is `Fecha,Descripcion,Cantidad,Saldo` | `f/finance/briq` | A Briq.mx transaction export (CSV). |
+
+Any other file is refused with status 422.
 
 ### Set the values
 
-Set these four values in Infisical. They reach the cluster as the Secret `nubank-import` in namespace
-`windmill`, and `k8s/lab.sh apply windmill` copies the last three into secret variables of the
-workspace's `banks` folder. Apply again after changing any of them; a new `UPLOAD_TOKEN` takes effect
+Set these five values in Infisical. They reach the cluster as the Secret `nubank-import` in namespace
+`windmill`, and `k8s/lab.sh apply windmill` copies the last four into secret variables of the
+workspace's `finance` folder. Apply again after changing any of them; a new `UPLOAD_TOKEN` takes effect
 within a minute without it.
 
 | Value | What it is |
@@ -23,6 +29,7 @@ within a minute without it.
 | `SURE_API_KEY` | The existing Sure API key, with read and write access. |
 | `NUBANK_DEBIT` | JSON for the debit account, below. |
 | `NUBANK_CREDIT` | The same JSON for the credit card, plus `"primary_holder"`: the full name printed after **Tarjeta titular**. |
+| `BRIQ` | JSON for the Briq.mx account, below. |
 
 ```json
 {"statement_ref":"<reference on this account’s statement>","sure_account_id":"<this account’s UUID>"}
@@ -33,24 +40,50 @@ after the masked card number. Open the corresponding account in Sure and copy it
 job checks the cardholder for credit and the PDF reference before uploading, and the returned Sure account
 before posting transactions.
 
-### Send a PDF from the iPhone
+`BRIQ` holds only the Sure account that receives the Briq.mx rows, copied from its URL in Sure:
 
-In **Enviar a Sure**, keep the Share Sheet input type **PDFs** and configure **Get Contents of URL**:
+```json
+{"sure_account_id":"<the Briq.mx account’s UUID>"}
+```
+
+### Briq.mx exports
+
+Sure’s balance for the account is the sum of the posted rows: the cash in Briq plus the principal invested in campaigns.
+
+| Row | Sign | In Sure |
+|---|---|---|
+| `Depósito desde cuenta de banco` | + | Income |
+| `Pago de interés de <campaign>` | + | Income |
+| `Rendimiento generado durante el fondeo de una campaña` | + | Income |
+| `Retención de ISR de intereses de <campaign>` | − | Expense |
+| `Comisión de Briq.mx de <campaign>` | − | Expense |
+| `Inversión en campaña <campaign>` | − | Not posted: the money moves into a campaign and stays yours |
+
+Any other row, or one of these with the other sign (a principal repayment or a withdrawal, for example),
+fails the whole import and names the row; nothing is written until the script knows it. The `Saldo`
+column is checked from the oldest row to the newest, and a row that does not follow from the one before it fails the import too.
+Each row has a stable ID, so sending the same file again, or a later export of the same account, adds only the new rows.
+The file may be UTF-8 or Windows-1252 and at most 1 MiB.
+
+### Send a file from the iPhone or the Mac
+
+Create one Shortcut, **Enviar a Sure**. Set its input type to **Files** (PDF and CSV), turn on **Show in Share Sheet**
+(iPhone and Mac) and, on the Mac, **Use as Quick Action**. Add **Get Contents of URL**:
 
 | Setting | Value |
 |---|---|
-| URL | `https://nubank.lab.alamst.me/import` |
+| URL | `https://import.lab.alamst.me/import` |
 | Method | POST |
 | Header | `X-Token` with the `UPLOAD_TOKEN` value |
-| Request body | File, with the shared PDF |
+| Request body | File, with the shared file |
 
-Add `?dry_run` to the URL to check a statement without writing to Sure. **Show Result** displays the
-import's summary. The status says what happened: 200 imported, 401 wrong token, 413 not one PDF of at most
-25 MB, 422 not a Nubank statement or one that does not add up, 502 the import did not finish. The job keeps
+Add `?dry_run` to the URL to check a file without writing to Sure. **Show Result** displays the
+import's summary. The status says what happened: 200 imported, 401 wrong token, 413 not one file of at most
+25 MB, 422 not a Nubank statement or Briq.mx export, or one that does not add up, 502 the import did not finish. The job keeps
 running in Windmill if the phone disconnects: open **Runs** in the workspace to see it. Run inputs contain
-the PDF and follow Windmill’s run retention; filed PDFs are stored with the account in Sure.
+the file and follow Windmill’s run retention; filed PDFs are stored with the account in Sure.
 
-If a run fails during a write, check the run and the account in Sure before sending the PDF again.
+If a run fails during a write, check the run and the account in Sure before sending the file again.
 Transaction external IDs and the period-end valuation upsert are stable across retries.
 
 ## Configure the media apps

@@ -17,7 +17,7 @@ node, so DNS never changes when an app is added.
 | Jellyfin, Audiobookshelf | cluster, `media` | `k8s/apps/jellyfin`, `k8s/apps/audiobookshelf` |
 | Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and NZBGet behind a VPN | cluster, `media` | `k8s/apps/arr` |
 | Sure (personal finance, [custom image](images/sure)), with a nightly database dump | cluster, `finance` | `k8s/apps/sure` |
-| Windmill (scripts and jobs: Nubank statement import, media setup) | cluster, `windmill` | `k8s/apps/windmill`, [`windmill/`](windmill) |
+| Windmill (scripts and jobs: Nubank and Briq.mx imports into Sure, media setup) | cluster, `windmill` | `k8s/apps/windmill`, [`windmill/`](windmill) |
 | LiteLLM (model gateway) | cluster, `litellm` | `k8s/apps/litellm` |
 | Infisical (secrets) | cluster, `infisical` | `k8s/apps/infisical` |
 | Nod (assistant, host-native Docker on one node) | cluster node | `host/nod`, `k8s/apps/nod` |
@@ -93,7 +93,7 @@ It creates each app's database password once and never changes it; to change one
    | `/litellm` | `LITELLM_MASTER_KEY` | `sk-` followed by `openssl rand -hex 32`; the dashboard login |
    | `/litellm` | `LITELLM_SALT_KEY` | `openssl rand -hex 32`. Never change it |
    | `/litellm` | provider keys, e.g. `ANTHROPIC_API_KEY` | only for models that read a key from the environment |
-   | `/nubank` | `UPLOAD_TOKEN`, `SURE_API_KEY`, `NUBANK_DEBIT`, `NUBANK_CREDIT` | see [Nubank statements](windmill/README.md#set-the-values) |
+   | `/nubank` | `UPLOAD_TOKEN`, `SURE_API_KEY`, `NUBANK_DEBIT`, `NUBANK_CREDIT`, `BRIQ` | see [Sure imports](windmill/README.md#set-the-values) |
 
 3. Organization → Access Control → Machine Identities → Create: name `k3s`, role `No Access`.
    On its page, Universal Auth → Add Client Secret.
@@ -119,10 +119,11 @@ when they restart. A project slug or environment other than `homelab`/`prod` goe
 
 Indexers (in Prowlarr) and quality profiles stay in the apps' own screens.
 
-### Nubank statements
+### Sure imports
 
-`k8s/lab.sh apply windmill` publishes the import and serves the address the iPhone Shortcut sends
-statements to. Set the values and the Shortcut as in [the workspace guide](windmill/README.md).
+`k8s/lab.sh apply windmill` publishes the imports and serves the address the Shortcut sends Nubank
+statements and Briq.mx exports to. Set the values and the Shortcut as in
+[the workspace guide](windmill/README.md#sure-imports).
 
 ### LiteLLM
 
