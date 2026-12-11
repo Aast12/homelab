@@ -474,7 +474,10 @@ func TestStatusAndDoctorAgainstRealCluster(t *testing.T) {
 		time.Sleep(time.Second)
 	}
 
-	want := map[string]string{"status-it/crasher": "CrashLoopBackOff", "deployment/status-it/stuck": "ready 0 of 1", "status-it/soon": "ends"}
+	// Between restarts the kubelet reports the crasher either waiting in
+	// CrashLoopBackOff or terminated with Error (exit 1); both must FAIL, so
+	// the test asks only for the container name.
+	want := map[string]string{"status-it/crasher": "c: ", "deployment/status-it/stuck": "ready 0 of 1", "status-it/soon": "ends"}
 	deadline = time.Now().Add(3 * time.Minute)
 	var sections []Section
 	for {
