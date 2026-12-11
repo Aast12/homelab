@@ -64,14 +64,22 @@ Home Assistant keeps its proxy settings outside the repo: open it once at
 ### Move the core host to a new machine
 
 This replaces the Pi (the old host) with another machine (the new host) and keeps the certificates
-and Home Assistant as they are. Nothing on the old host is deleted, so the old host can take over
-again at any step. Replace each `<placeholder>` with your value; `lab` runs on your laptop.
+and Home Assistant as they are. Nothing in `core/` is ARM-only: the images are built for amd64 and
+arm64, so an x86 machine such as a ZimaBoard works. Nothing on the old host is deleted, so the old
+host can take over again at any step. Replace each `<placeholder>` with your value; `lab` runs on
+your laptop.
+
+Blocky is the LAN's DNS server, so the house has no DNS from the moment step 5 stops the old host
+until step 9 shows the new one answering. Do steps 1 to 4 beforehand and steps 5 to 10 in one
+sitting.
 
 1. Prepare the new host: install a Linux distribution (Debian or similar), then Docker Engine with
    the Compose plugin ([docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
-   `git`, `rsync` and NetBird, and join it to your NetBird network. Create your user with `sudo`,
-   add it to the `docker` group (`sudo usermod -aG docker $USER`, then log in again) and copy your
-   key: `ssh-copy-id <user>@<new address>`.
+   `git`, `rsync`, `python3` and NetBird, and join it to your NetBird network. The host needs
+   internet access to `ghcr.io` and `github.com`: setup builds the images with `--pull`. Create
+   your user with `sudo`, add it to the `docker` group (`sudo usermod -aG docker $USER`, then log
+   in again) and copy your key: `ssh-copy-id <user>@<new address>`. Home Assistant's Bluetooth
+   devices need a USB Bluetooth adapter if the new machine has none.
 2. Clone the repository on the new host, in the user's home:
 
    ```bash
@@ -85,11 +93,16 @@ again at any step. Replace each `<placeholder>` with your value; `lab` runs on y
    scp /tmp/core.env <user>@<new address>:homelab/core/.env && rm /tmp/core.env
    ```
 
-4. Decide the address Blocky answers with. Either give the new host the old `PI_IP` (a DHCP
-   reservation for its MAC address on the router, after the old host is switched off or off that
-   address), or edit `PI_IP` in the new host's `core/.env` to its own address and point the
-   router's DHCP DNS server at it.
-5. Stop the services on the old host, so the files are not written while they are copied:
+4. Check the new host while the old one still serves:
+
+   ```bash
+   lab core check <user>@<new address>
+   ```
+
+   Fix every `FAIL` now, except the ones expected until the cut-over: `PI_IP` not being an address
+   of the new host, and the `warn` lines for `data` and `ha storage`.
+5. The outage starts here. Stop the services on the old host, so the files are not written while
+   they are copied:
 
    ```bash
    ssh <user>@<old address> 'cd homelab/core && docker compose down'
@@ -111,21 +124,39 @@ again at any step. Replace each `<placeholder>` with your value; `lab` runs on y
    Assistant's integrations, users and dashboards, `.cloud` its cloud link and `secrets.yaml` its
    secrets; none is in git. If the old host has none of `.cloud` or `secrets.yaml`, `tar` prints an
    error for it and copies the rest.
-7. Check, then set up, from your laptop:
+7. Decide the address Blocky answers with, right before the setup:
+   - The new host takes the old address: first take the old host off the network (power it off,
+     or move its DHCP reservation on the router away), then give the new host that address (a DHCP
+     reservation for its MAC address) and reconnect it or reboot it so it takes the address.
+     `PI_IP` in `core/.env` stays as copied. Two hosts must never hold the address at once.
+   - The new host keeps its own address: set it as `PI_IP` and point the router's DHCP DNS server
+     at it:
+
+     ```bash
+     ssh <user>@<new address> "sed -i 's/^PI_IP=.*/PI_IP=<new address>/' homelab/core/.env"
+     ```
+
+     (or edit the file: `ssh -t <user>@<new address> nano homelab/core/.env`).
+8. Check again, then set up, from your laptop:
 
    ```bash
    lab core check <user>@<new address>
    lab core setup <user>@<new address>
    ```
 
-   Fix every `FAIL` line of the check before the setup; a `warn` about the certificates or
-   Home Assistant's data means step 6 left something out.
-8. Verify: `dig @<PI_IP> <domain>` answers with `<PI_IP>`; `https://<domain>` shows the dashboard
+   Every `FAIL` and every `warn` must be gone now; a `warn` about the certificates or Home
+   Assistant's data means step 6 left something out. Setup also republishes the public DNS records
+   to the new host's NetBird address, unless `core/.env` sets `PUBLISH_NETBIRD_DNS=false`.
+9. Verify: `dig @<PI_IP> <domain>` answers with `<PI_IP>`; `https://<domain>` shows the dashboard
    with a valid certificate; `https://ha.<domain>` loads Home Assistant with its devices and
-   history. If the address changed, check a device after it renews its DHCP lease.
-9. If anything fails, start the old host again: `cd homelab/core && docker compose up -d` on it,
-   and switch the address (step 4) back. Nothing on it was deleted. Retire the old host only once
-   the new one has run for a few days.
+   history (a 400 there means `.storage` was not copied). If the address changed, check a device
+   after it renews its DHCP lease. DNS is back for the house from here.
+10. In the NetBird dashboard, remove the old host's peer (or rename it, to keep it for the
+    rollback) and update any NetBird DNS or route entry that names the old host's tunnel address.
+11. If anything fails, start the old host again (give it its address back if the new host took it)
+    and run `core/setup.sh` there: it brings the services up and republishes the public DNS
+    records to the old host's NetBird address. Nothing on it was deleted. Retire the old host only
+    once the new one has run for a few days.
 
 ## 2. Install the cluster
 

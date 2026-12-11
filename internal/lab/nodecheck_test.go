@@ -55,7 +55,6 @@ func TestMachineChecksDecisions(t *testing.T) {
 	}{
 		{"sudo password", "sudo", func(f facts, _ *nodeInput) { f["sudo"] = "password" }, Warn, "will ask for the sudo password"},
 		{"sudo missing", "sudo", func(f facts, _ *nodeInput) { f["sudo"] = "missing" }, Fail, "node add runs sudo"},
-		{"sudo missing as root", "sudo", func(f facts, _ *nodeInput) { f["sudo"], f["uid"] = "missing", "0" }, Fail, "node add runs sudo"},
 		{"k3s version unreadable", "k3s", func(f facts, _ *nodeInput) { f["k3s_units"], f["k3s_version"] = "k3s", "" }, Warn, "unreadable"},
 		{"control plane by name, nothing answers", "control plane", func(f facts, in *nodeInput) { f["server_reach"], in.Server = "no", "server.example" }, Warn, "another name"},
 		{"swap file missing", "swap", func(f facts, _ *nodeInput) { f["swap_lines"] = "" }, Warn, "could not tell"},

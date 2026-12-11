@@ -1,14 +1,12 @@
 package lab
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -23,52 +21,69 @@ type coreInput struct {
 
 func coreChecks(f facts, in coreInput) []Check {
 	checks := []Check{
-		coreSudoCheck(f),
-		coreOSCheck(f),
+		sudoCheck(f, "core/setup.sh", Check{"sudo", OK, "asks for a password: core setup will prompt for it"}),
+		kernelCheck(f, "the core services run in Docker on Linux, install a Linux distribution"),
 		coreArchCheck(f),
+		bashCheck(f),
 		dockerCheck(f),
 		composeCheck(f),
 		dockerAccessCheck(f),
 		gitCheck(f),
 		repoCheck(f),
 		envCheck(f),
+		publishCheck(f),
+		python3Check(f),
 		piIPCheck(f),
 		clusterIPCheck(f, in),
 	}
 	for _, port := range []string{"53", "80", "443", "8080"} {
 		checks = append(checks, portCheck(f, port))
 	}
-	return append(checks, dataCheck(f), haStorageCheck(f), dbusCheck(f), netbirdCheck(f), timeCheck(f), coreDiskCheck(f))
-}
-
-func coreSudoCheck(f facts) Check {
-	switch f["sudo"] {
-	case "ok":
-		return Check{"sudo", OK, "passwordless"}
-	case "password":
-		return Check{"sudo", OK, "asks for a password: core setup will prompt for it"}
-	case "missing":
-		return Check{"sudo", Fail, "sudo is not installed: core/setup.sh runs sudo, install it and allow this user to use it"}
-	}
-	return unknown("sudo", "whether sudo works")
-}
-
-func coreOSCheck(f facts) Check {
-	switch kernel := f["kernel"]; kernel {
-	case "":
-		return unknown("os", "the operating system")
-	case "Linux":
-		return Check{"os", OK, "Linux"}
-	default:
-		return Check{"os", Fail, kernel + " is not Linux: the core services run in Docker on Linux, install a Linux distribution"}
-	}
+	return append(checks, dataCheck(f), haStorageCheck(f), dbusCheck(f), netbirdCheck(f), timeCheck(f), diskCheck(f, coreMinFreeKB, "for DATA_DIR", "want at least 10 GB"))
 }
 
 func coreArchCheck(f facts) Check {
 	if f["arch"] == "" {
 		return unknown("arch", "the CPU architecture")
 	}
-	return Check{"arch", OK, cmp.Or(k8sArch[f["arch"]], f["arch"]) + " (the images are built for amd64 and arm64)"}
+	return Check{"arch", OK, archName(f["arch"]) + " (the images are built for amd64 and arm64)"}
+}
+
+func bashCheck(f facts) Check {
+	switch f["bash"] {
+	case "yes":
+		return Check{"bash", OK, "installed"}
+	case "no":
+		return Check{"bash", Fail, "bash is not installed: core/setup.sh is a bash script, install bash"}
+	}
+	return unknown("bash", "whether bash is installed")
+}
+
+func publishCheck(f facts) Check {
+	const name = "PUBLISH_NETBIRD_DNS"
+	switch f["publish_dns"] {
+	case "true", "empty":
+		return Check{name, OK, "public DNS records are published to the NetBird address"}
+	case "false":
+		return Check{name, OK, "off: public DNS records are left as they are"}
+	case "invalid":
+		return Check{name, Fail, "must be true or false in core/.env: core/setup.sh refuses anything else"}
+	}
+	return unknown(name, "PUBLISH_NETBIRD_DNS without core/.env")
+}
+
+func python3Check(f facts) Check {
+	switch {
+	case f["python3"] == "":
+		return unknown("python3", "whether python3 is installed")
+	case f["python3"] == "yes":
+		return Check{"python3", OK, "installed"}
+	case f["publish_dns"] == "false":
+		return Check{"python3", OK, "not installed, not needed: public DNS publication is off"}
+	case f["publish_dns"] == "":
+		return unknown("python3", "whether python3 is needed without core/.env")
+	}
+	return Check{"python3", Warn, "python3 is not installed: core/setup.sh publishes the public DNS records with it; install it or set PUBLISH_NETBIRD_DNS=false in core/.env"}
 }
 
 func dockerCheck(f facts) Check {
@@ -136,6 +151,9 @@ func repoCheck(f facts) Check {
 }
 
 func envCheck(f facts) Check {
+	if f["env_example"] == "no" {
+		return Check{"core/.env", Fail, "core/.env.example is missing: the clone is incomplete, clone the repository again or run `git checkout core/.env.example`"}
+	}
 	switch f["env_file"] {
 	case "yes":
 		if missing := strings.Fields(f["env_missing"]); len(missing) > 0 {
@@ -260,17 +278,6 @@ func netbirdCheck(f facts) Check {
 	return unknown("netbird", "whether NetBird is up")
 }
 
-func coreDiskCheck(f facts) Check {
-	kb, err := strconv.ParseInt(f["disk_free_kb"], 10, 64)
-	switch {
-	case err != nil || kb < 0:
-		return unknown("disk", "the free disk space for DATA_DIR")
-	case kb < coreMinFreeKB:
-		return Check{"disk", Warn, fmt.Sprintf("%d GB free for DATA_DIR: want at least 10 GB", kb>>20)}
-	}
-	return Check{"disk", OK, fmt.Sprintf("%d GB free for DATA_DIR", kb>>20)}
-}
-
 // CheckCore reports what the machine at target still needs before core setup.
 func (l *Lab) CheckCore(target, repo string) ([]Check, error) {
 	return l.checkCore(target, repo, nil)
@@ -303,6 +310,9 @@ func checkCoreInput(target, repo string) error {
 	}
 	if repo == "" || strings.ContainsAny(repo, "\x00\n") {
 		return errors.New("--repo must be a path on the machine")
+	}
+	if strings.HasPrefix(repo, "~") {
+		return fmt.Errorf("--repo %q starts with ~, which is not expanded: give the path relative to the home directory (for example homelab)", repo)
 	}
 	return nil
 }

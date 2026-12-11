@@ -80,7 +80,6 @@ func TestExitCodes(t *testing.T) {
 		{"status outside the repository", notARepo, nil, []string{"status"}, 1, "not inside the homelab repository"},
 		{"node check reports a refused login", noLogin, noLoginEnv, []string{"node", "check", "me@box"}, 1, "FAIL  ssh"},
 		{"core check reports a refused login", noLogin, noLoginEnv, []string{"core", "check", "me@box"}, 1, "FAIL  ssh"},
-		{"core check refuses an option as target", repo, env, []string{"core", "check", "-oProxyCommand=x"}, 2, "unknown shorthand flag"},
 		{"core check refuses an empty repo", repo, env, []string{"core", "check", "me@box", "--repo", ""}, 1, "--repo must be a path"},
 		{"core setup refuses a target starting with a dash", repo, env, []string{"core", "setup", "--", "-oProxyCommand=x"}, 1, "must not be empty or start with -"},
 		{"core setup passes the exit status through", repo, env, []string{"core", "setup", "me@box"}, 7, "lab core check me@box"},

@@ -2,6 +2,9 @@ repo=$1
 core=$repo/core
 get() { grep -E "^$1=" "$core/.env" </dev/null 2>/dev/null | tail -n 1 | cut -d= -f2-; }
 
+if has bash; then emit bash yes; else emit bash no; fi
+if has python3; then emit python3 yes; else emit python3 no; fi
+
 docker_up=no
 if has docker; then
 	emit docker yes
@@ -25,16 +28,30 @@ else
 	emit repo no
 fi
 
+if [ -f "$core/.env.example" ]; then
+	emit env_example yes
+elif [ -f "$core/setup.sh" ]; then
+	emit env_example no
+fi
+
 data=
-if [ -f "$core/.env" ] && [ -f "$core/.env.example" ]; then
+if [ -f "$core/.env" ]; then
 	emit env_file yes
-	missing=
-	for key in $(grep -oE '^[A-Z0-9_]+=' "$core/.env.example" </dev/null | tr -d =); do
-		[ -n "$(get "$key")" ] || missing="$missing $key"
-	done
-	emit env_missing "$missing"
+	if [ -f "$core/.env.example" ]; then
+		missing=
+		for key in $(grep -oE '^[A-Z0-9_]+=' "$core/.env.example" </dev/null | tr -d =); do
+			[ -n "$(get "$key")" ] || missing="$missing $key"
+		done
+		emit env_missing "$missing"
+	fi
 	emit pi_ip "$(get PI_IP | one)"
 	emit cluster_ip "$(get CLUSTER_IP | one)"
+	case $(get PUBLISH_NETBIRD_DNS | tr -d "\"'") in
+	'') emit publish_dns empty ;;
+	true) emit publish_dns true ;;
+	false) emit publish_dns false ;;
+	*) emit publish_dns invalid ;;
+	esac
 	data=$(get DATA_DIR)
 else
 	emit env_file no
@@ -51,13 +68,12 @@ if [ -d "$core/homeassistant/.storage" ]; then emit ha_storage yes; else emit ha
 if [ -d /run/dbus ]; then emit dbus yes; else emit dbus no; fi
 if has ip && [ -n "$(ip -4 -o addr show dev wt0 </dev/null 2>/dev/null)" ]; then emit netbird yes; else emit netbird no; fi
 
-if has ss; then
+if has ss && listeners=$(ss -H -lntup </dev/null 2>/dev/null); then
 	running=
 	if [ "$docker_up" = yes ]; then
 		running=$(docker ps --format '{{.Names}}' </dev/null 2>/dev/null | tr '\n' ' ')
 	fi
-	listeners=$(ss -H -lntup </dev/null 2>/dev/null)
-	if printf '%s\n' "$listeners" | awk '$5 == "127.0.0.53:53" {found = 1} END {exit !found}'; then emit resolved_stub yes; fi
+	if printf '%s\n' "$listeners" | awk '$5 ~ /^127\.0\.0\.53(%[^:]*)?:53$/ {found = 1} END {exit !found}'; then emit resolved_stub yes; fi
 	pi_ip=$(get PI_IP)
 	for spec in 53:blocky 80:traefik 443:traefik 8080:traefik; do
 		port=${spec%%:*}

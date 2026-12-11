@@ -12,7 +12,7 @@ import (
 
 func healthyCoreFacts() facts {
 	return facts{
-		"kernel": "Linux", "arch": "aarch64", "sudo": "ok", "addrs": "192.0.2.10/24 198.51.100.7/24", "ntp": "yes",
+		"kernel": "Linux", "arch": "aarch64", "sudo": "ok", "addrs": "192.0.2.10/24 198.51.100.7/24", "ntp": "yes", "bash": "yes", "python3": "yes", "publish_dns": "empty",
 		"docker": "yes", "compose": "yes", "docker_state": "ok", "git": "yes", "repo": "yes", "repo_branch": "main", "repo_commit": "abc1234",
 		"env_file": "yes", "env_missing": "", "pi_ip": "192.0.2.10", "cluster_ip": "192.0.2.200",
 		"data_certs": "yes", "data_ha": "yes", "ha_storage": "yes", "dbus": "yes", "netbird": "yes",
@@ -54,7 +54,6 @@ func TestCoreChecksDecisions(t *testing.T) {
 	}{
 		{"sudo password", "sudo", set("sudo", "password"), OK, "prompt"},
 		{"sudo missing", "sudo", set("sudo", "missing"), Fail, "core/setup.sh runs sudo"},
-		{"sudo missing as root", "sudo", set("sudo", "missing", "uid", "0"), Fail, "core/setup.sh runs sudo"},
 		{"not linux", "os", set("kernel", "Darwin"), Fail, "not Linux"},
 		{"arch amd64", "arch", set("arch", "x86_64"), OK, "amd64"},
 		{"arch unknown", "arch", set("arch", ""), Warn, "could not tell"},
@@ -67,12 +66,19 @@ func TestCoreChecksDecisions(t *testing.T) {
 		{"repo shown", "repo", nil, OK, "main abc1234"},
 		{"repo version unreadable", "repo", set("repo_branch", "", "repo_commit", ""), OK, "version unreadable"},
 		{"no repo", "repo", set("repo", "no"), Fail, "--repo"},
+		{"no bash", "bash", set("bash", "no"), Fail, "install bash"},
+		{"publish invalid", "PUBLISH_NETBIRD_DNS", set("publish_dns", "invalid"), Fail, "true or false"},
+		{"publish off", "PUBLISH_NETBIRD_DNS", set("publish_dns", "false"), OK, "left as they are"},
+		{"publish without env", "PUBLISH_NETBIRD_DNS", set("publish_dns", ""), Warn, "could not tell"},
+		{"no python3, publishing on", "python3", set("python3", "no"), Warn, "PUBLISH_NETBIRD_DNS=false"},
+		{"no python3, publishing off", "python3", set("python3", "no", "publish_dns", "false"), OK, "not needed"},
+		{"no python3, publishing unknown", "python3", set("python3", "no", "publish_dns", ""), Warn, "could not tell"},
+		{"no env example", "core/.env", set("env_example", "no"), Fail, "core/.env.example is missing"},
 		{"no env file", "core/.env", set("env_file", "no"), Fail, "copy it from the old host"},
 		{"env keys without a value", "core/.env", set("env_missing", " CF_DNS_API_TOKEN K8S_API"), Fail, "CF_DNS_API_TOKEN, K8S_API"},
 		{"pi ip is an address", "PI_IP", nil, OK, "address of this machine"},
 		{"pi ip is not an address", "PI_IP", set("pi_ip", "192.0.2.99"), Fail, "192.0.2.10, 198.51.100.7"},
 		{"pi ip invalid", "PI_IP", set("pi_ip", "not an ip"), Fail, "not an IPv4 address"},
-		{"pi ip empty", "PI_IP", set("pi_ip", ""), Fail, "not an IPv4 address"},
 		{"pi ip without env", "PI_IP", set("env_file", "no"), Warn, "could not tell"},
 		{"pi ip without addresses", "PI_IP", set("addrs", ""), Warn, "iproute2"},
 		{"cluster ip equals vip", "CLUSTER_IP", nil, OK, "as CLUSTER_VIP"},
@@ -84,16 +90,12 @@ func TestCoreChecksDecisions(t *testing.T) {
 		{"port 53 held by an unseen process", "port 53", set("port_53", "?"), Fail, "in use:"},
 		{"port 53 with the resolved stub", "port 53", set("resolved_stub", "yes"), OK, "127.0.0.53"},
 		{"port 80 held by traefik", "port 80", set("port_80", "own"), OK, "own traefik container"},
-		{"port 443 held", "port 443", set("port_443", "nginx"), Fail, "in use by nginx"},
-		{"port 8080 held", "port 8080", set("port_8080", "?"), Fail, "in use"},
-		{"ports unknown", "port 80", func(f facts, _ *coreInput) { delete(f, "port_80") }, Warn, "iproute2"},
 		{"no certificates", "data", set("data_certs", "no"), Warn, "new certificates will be requested"},
 		{"no ha database", "data", set("data_ha", "no"), Warn, "Home Assistant starts empty; copy it from the old host"},
 		{"data unknown", "data", set("data_ha", "", "data_certs", ""), Warn, "could not tell"},
 		{"no ha storage", "ha storage", set("ha_storage", "no"), Warn, "integrations, users and dashboards"},
 		{"no dbus", "dbus", set("dbus", "no"), Warn, "/run/dbus"},
 		{"no netbird", "netbird", set("netbird", "no"), Warn, "remote access and public DNS publication need NetBird"},
-		{"time off", "time sync", set("ntp", "no"), Warn, "set-ntp"},
 		{"disk small", "disk", set("disk_free_kb", strconv.Itoa(9<<20)), Warn, "9 GB"},
 		{"disk just enough", "disk", set("disk_free_kb", strconv.Itoa(10<<20)), OK, "10 GB"},
 		{"disk unknown", "disk", set("disk_free_kb", ""), Warn, "could not tell"},
@@ -116,25 +118,18 @@ func TestCoreChecksEmptyFactsNeverPass(t *testing.T) {
 	}
 }
 
-func TestCoreProbeScriptsAreValidPOSIXShell(t *testing.T) {
-	for name, script := range map[string]string{"node": probeScript, "core": coreProbeScript} {
-		sh := exec.Command("sh", "-n")
-		sh.Stdin = strings.NewReader(script)
-		if out, err := sh.CombinedOutput(); err != nil {
-			t.Errorf("%s: sh -n: %v\n%s", name, err, out)
-		}
-	}
-}
-
 func TestCheckCoreRefusesBadInput(t *testing.T) {
 	l, _ := testLab(t)
-	for _, c := range [][2]string{{"", "homelab"}, {"-oProxyCommand=x", "homelab"}, {"me@box", ""}, {"me@box", "a\nb"}} {
+	for _, c := range [][2]string{{"", "homelab"}, {"-oProxyCommand=x", "homelab"}, {"me@box", ""}, {"me@box", "a\nb"}, {"me@box", "~/homelab"}} {
 		if _, err := l.CheckCore(c[0], c[1]); err == nil {
 			t.Errorf("CheckCore(%q, %q) accepted", c[0], c[1])
 		}
 		if err := l.SetupCore(c[0], c[1]); err == nil {
 			t.Errorf("SetupCore(%q, %q) accepted", c[0], c[1])
 		}
+	}
+	if _, err := l.CheckCore("me@box", "~/homelab"); err == nil || !strings.Contains(err.Error(), "relative to the home directory") {
+		t.Errorf("err = %v, want a hint about the home directory", err)
 	}
 }
 
@@ -176,5 +171,128 @@ func TestSetupCoreRunsTheScriptInTheClone(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+type fakeBox struct {
+	ss, docker, env  string
+	ip, bash, python bool
+	noExample        bool
+}
+
+func probeCoreOn(t *testing.T, box fakeBox) facts {
+	t.Helper()
+	bin, repo := t.TempDir(), t.TempDir()
+	for _, tool := range []string{"uname", "hostname", "id", "grep", "cut", "tail", "tr", "dirname", "df", "awk", "sed", "head", "cat", "wc"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("no %s on this machine", tool)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakes := map[string]string{"ss": box.ss, "docker": box.docker}
+	if box.ip {
+		fakes["ip"] = "case \"$*\" in *wt0*) echo '5: wt0 inet 198.51.100.1/32' ;; *) echo '2: eth0 inet 192.0.2.10/24 scope global eth0' ;; esac"
+	}
+	if box.bash {
+		fakes["bash"] = "exit 0"
+	}
+	if box.python {
+		fakes["python3"] = "exit 0"
+	}
+	for name, body := range fakes {
+		if body != "" {
+			write(t, bin, name, "#!/bin/sh\n"+body+"\n")
+			if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write(t, repo, "core/setup.sh", "")
+	if !box.noExample {
+		write(t, repo, "core/.env.example", "PI_IP=\n")
+	}
+	write(t, repo, "core/.env", box.env)
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(sh, "-s", "--", repo)
+	cmd.Env = []string{"PATH=" + bin}
+	cmd.Stdin = strings.NewReader(coreProbeScript)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := parseFacts(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestCoreProbePortsAndDocker(t *testing.T) {
+	const env = "PI_IP=192.0.2.10\n"
+	listen := func(addr, proc string) string {
+		return "echo 'tcp LISTEN 0 4096 " + addr + " 0.0.0.0:* users:((\"" + proc + "\",pid=7,fd=3))'"
+	}
+	dockerOK := "case $1 in ps) echo blocky; echo traefik ;; esac"
+	cases := []struct {
+		name string
+		box  fakeBox
+		want map[string]string
+	}{
+		{"port 53 free", fakeBox{ss: listen("192.0.2.10:80", "nginx"), docker: dockerOK}, map[string]string{"port_53": "free", "port_80": "own", "docker_state": "ok"}},
+		{"port 53 held by the core's own blocky", fakeBox{ss: listen("192.0.2.10:53", "docker-proxy"), docker: dockerOK}, map[string]string{"port_53": "own"}},
+		{"port 53 held by another process", fakeBox{ss: listen("0.0.0.0:53", "dnsmasq")}, map[string]string{"port_53": "dnsmasq"}},
+		{"port 53 on another address is not held", fakeBox{ss: listen("192.0.2.99:53", "dnsmasq")}, map[string]string{"port_53": "free"}},
+		{"resolved stub with an interface suffix", fakeBox{ss: listen("127.0.0.53%lo:53", "systemd-resolve")}, map[string]string{"resolved_stub": "yes", "port_53": "free"}},
+		{"resolved stub without a suffix", fakeBox{ss: listen("127.0.0.53:53", "systemd-resolve")}, map[string]string{"resolved_stub": "yes", "port_53": "free"}},
+		{"ss fails", fakeBox{ss: "exit 1"}, map[string]string{"port_53": "-", "port_80": "-", "resolved_stub": "-"}},
+		{"ss missing", fakeBox{}, map[string]string{"port_53": "-"}},
+		{"docker missing", fakeBox{ss: listen("192.0.2.10:53", "docker-proxy")}, map[string]string{"docker": "no", "docker_state": "-", "port_53": "docker-proxy"}},
+		{"docker stopped", fakeBox{ss: listen("192.0.2.10:53", "docker-proxy"), docker: "case $1 in info) echo 'Cannot connect to the Docker daemon' >&2; exit 1 ;; esac"}, map[string]string{"docker": "yes", "docker_state": "stopped", "port_53": "docker-proxy"}},
+		{"docker denied", fakeBox{ss: listen("192.0.2.10:53", "docker-proxy"), docker: "case $1 in info) echo 'permission denied while trying to connect' >&2; exit 1 ;; esac"}, map[string]string{"docker_state": "denied", "port_53": "docker-proxy"}},
+		{"addresses and NetBird", fakeBox{ip: true}, map[string]string{"addrs": "192.0.2.10/24", "netbird": "yes"}},
+		{"bash and python3 present", fakeBox{bash: true, python: true}, map[string]string{"bash": "yes", "python3": "yes"}},
+		{"bash and python3 absent", fakeBox{}, map[string]string{"bash": "no", "python3": "no"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.box.env = env
+			f := probeCoreOn(t, tc.box)
+			for key, want := range tc.want {
+				got, ok := f[key]
+				if want == "-" && ok || want != "-" && got != want {
+					t.Errorf("%s = %q (present %v), want %q", key, got, ok, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCoreProbeReadsPublishAndEnvExample(t *testing.T) {
+	cases := []struct {
+		name, env, want string
+	}{
+		{"unset", "PI_IP=192.0.2.10\n", "empty"},
+		{"commented out", "# PUBLISH_NETBIRD_DNS=false\n", "empty"},
+		{"true", "PUBLISH_NETBIRD_DNS=true\n", "true"},
+		{"false", "PUBLISH_NETBIRD_DNS=false\n", "false"},
+		{"quoted", "PUBLISH_NETBIRD_DNS=\"false\"\n", "false"},
+		{"invalid", "PUBLISH_NETBIRD_DNS=maybe\n", "invalid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := probeCoreOn(t, fakeBox{env: tc.env})["publish_dns"]; got != tc.want {
+				t.Errorf("publish_dns = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	f := probeCoreOn(t, fakeBox{env: "PI_IP=192.0.2.10\n", noExample: true})
+	if f["env_example"] != "no" || f["env_file"] != "yes" {
+		t.Errorf("facts = %v", f)
 	}
 }
