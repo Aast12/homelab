@@ -113,7 +113,7 @@ when they restart. A project slug or environment other than `homelab`/`prod` goe
 
 1. In Proton: Downloads → WireGuard configuration, GNU/Linux, turn on **NAT-PMP (Port
    Forwarding)**, pick a P2P server and create it. Copy the `PrivateKey` (shown once).
-2. Fill in `k8s/apps/arr/secrets.env` (one login, five API keys, the VPN key) and run
+2. Fill in `k8s/apps/arr/secrets.env` (one login, six API keys, the VPN key) and run
    `k8s/lab.sh apply jellyfin arr`.
 3. Run the [Windmill media setup](windmill/README.md#configure-the-media-apps). It connects the
    apps to each other and is safe to re-run.
