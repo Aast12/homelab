@@ -65,7 +65,10 @@ def from_text(text: str, pdf: bytes) -> Parsed:
     kind = kind_of(text)
     if not kind:
         raise Refused("not a Nubank debit or credit card statement")
-    return (parse_credit if kind == "credit" else parse_debit)(text, pdf)
+    try:
+        return (parse_credit if kind == "credit" else parse_debit)(text, pdf)
+    except ValueError as e:
+        raise Refused(f"impossible date in the statement: {e}") from None
 
 
 def summary_amount(text: str, label: str) -> Decimal:

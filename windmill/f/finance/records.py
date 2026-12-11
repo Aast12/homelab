@@ -1,6 +1,6 @@
 """The values a source, the pipeline and the Sure client pass between them.
 
-Windmill library module, imported by every other module of f/finance; it imports none of them.
+Windmill library module, imported by the sources, the pipeline and the Sure client; it imports none of them.
 """
 
 from __future__ import annotations

@@ -103,6 +103,11 @@ class Debit(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "does not add up"):
             ni.from_text(DEBIT.replace("-$65.70", "-$65.71"), PDF)
 
+    def test_refuses_a_date_that_does_not_exist(self):
+        for bad in ("del 01 al 31 sep 2026", "del 01 al 30 xyz 2026"):
+            with self.subTest(bad), self.assertRaisesRegex(Refused, "impossible date"):
+                ni.from_text(DEBIT.replace("del 01 al 30 sep 2026", bad), PDF)
+
 
 class Credit(unittest.TestCase):
     def setUp(self):
