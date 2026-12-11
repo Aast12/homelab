@@ -194,6 +194,14 @@ def tested(api, path):
     return not (isinstance(answer, dict) and answer.get("ok") is False)
 
 
+def settled(api, path):
+    for attempt in range(10):
+        if tested(api, path):
+            return True
+        time.sleep(3)
+    return False
+
+
 def library_folders(ha):
     have = rows(ha.get("/library-folders"), "library_folders")
     for kind, path in FOLDERS:
@@ -230,7 +238,7 @@ def downloader(ha, spec):
         if did:
             ha.put(f"/downloaders/{row['id']}", {**want, "name": row["name"], "secret": PASSWORD})
     note("holyarrs", label, did)
-    if did and not tested(ha, f"/downloaders/{row['id']}/test"):
+    if did and not settled(ha, f"/downloaders/{row['id']}/test"):
         raise Failure(f"{spec['name']} refuses the ADMIN_USER sign-in")
 
 
