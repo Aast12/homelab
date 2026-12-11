@@ -161,12 +161,13 @@ sitting.
 
 ## 2. Install the cluster
 
-Install the `lab` CLI from the repository root (needs Go; the binary lands in `$(go env GOPATH)/bin`,
-which must be on your `PATH`). `lab` finds the repository from the folder you run it in, or from
+Install the `lab` CLI from the repository root (needs Go). `go install` never changes your `PATH`,
+so put the binary in a folder that is already on it, such as `~/.local/bin`; `lab doctor` warns when
+typing `lab` would not run it. `lab` finds the repository from the folder you run it in, or from
 `LAB_REPO`.
 
 ```bash
-go install ./cmd/lab
+GOBIN="$HOME/.local/bin" go install ./cmd/lab
 lab --help
 lab doctor    # is this machine ready to run lab against the cluster?
 ```

@@ -191,3 +191,36 @@ func TestConfigChecksWarnForUnconfiguredFolders(t *testing.T) {
 		t.Fatal("an unconfigured folder must warn, not fail")
 	}
 }
+
+func TestPathCheck(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "lab")
+	other := filepath.Join(dir, "other-lab")
+	for _, p := range []string{exe, other} {
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, "link-lab")
+	if err := os.Symlink(exe, link); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		found  string
+		err    error
+		result Result
+		detail string
+	}{
+		{"not on PATH", "", fmt.Errorf("not found"), Warn, "GOBIN="},
+		{"this binary", exe, nil, OK, exe},
+		{"a link to this binary", link, nil, OK, link},
+		{"another binary", other, nil, Warn, "typing lab runs " + other},
+	}
+	for _, c := range cases {
+		got := pathCheck(exe, func(string) (string, error) { return c.found, c.err })
+		if got.Result != c.result || !strings.Contains(got.Detail, c.detail) {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+}

@@ -170,8 +170,12 @@ func TestSSHFailureAdvice(t *testing.T) {
 		t.Errorf("other = %q", other)
 	}
 	changed := sshFailure("me@box", "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\n", errString("x"))
-	if !strings.Contains(changed, "accept its host key") {
+	if !strings.Contains(changed, "host key changed") || !strings.Contains(changed, "ssh-keygen -R box") || strings.Contains(changed, "accept its host key") {
 		t.Errorf("changed = %q", changed)
+	}
+	unresolved := sshFailure("me@k3s-02", "ssh: Could not resolve hostname k3s-02: nodename nor servname provided, or not known\n", errString("x"))
+	if !strings.Contains(unresolved, "does not resolve") || strings.Contains(unresolved, "sshd runs") {
+		t.Errorf("unresolved = %q", unresolved)
 	}
 	hostKey := sshFailure("me@box", "Host key verification failed.\n", errString("x"))
 	if !strings.Contains(hostKey, "ssh me@box") || !strings.Contains(hostKey, "host key") {
