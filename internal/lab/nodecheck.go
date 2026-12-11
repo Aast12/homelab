@@ -188,7 +188,7 @@ func k3sCheck(f facts, in nodeInput) Check {
 	case have == in.Version:
 		return Check{"k3s", OK, units[0] + " installed at " + have + ", as K3S_VERSION"}
 	}
-	return Check{"k3s", Warn, fmt.Sprintf("%s installed at %s, K3S_VERSION is %s: node add will change it", units[0], have, in.Version)}
+	return Check{"k3s", Warn, fmt.Sprintf("%s installed at %q, K3S_VERSION is %s: node add will change it", units[0], have, in.Version)}
 }
 
 func controlPlaneCheck(f facts, in nodeInput) Check {
