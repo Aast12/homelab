@@ -23,6 +23,17 @@ func usage(args cobra.PositionalArgs) cobra.PositionalArgs {
 	}
 }
 
+func group(cmd *cobra.Command) *cobra.Command {
+	cmd.Args = cobra.ArbitraryArgs
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return usageError{fmt.Errorf("unknown command %q for %q", args[0], c.CommandPath())}
+		}
+		return c.Help()
+	}
+	return cmd
+}
+
 func main() {
 	root := newRoot()
 	cmd, err := root.ExecuteC()
@@ -61,16 +72,16 @@ func newRoot() *cobra.Command {
 		Use:           "lab",
 		Short:         "Set up and deploy the homelab k3s cluster",
 		Long:          "Sets up and deploys the k3s cluster. Runs from your laptop, reads k8s/cluster.env,\nreaches nodes over SSH and the cluster with the kubeconfig kubectl would use.",
-		Args:          usage(cobra.NoArgs),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	group(root)
 	root.PersistentFlags().StringVar(flags.KubeConfig, "kubeconfig", "", "Path to the kubeconfig file to use")
 	root.PersistentFlags().StringVar(flags.Context, "context", "", "The name of the kubeconfig context to use")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.HiddenDefaultCmd = false
 
-	node := &cobra.Command{Use: "node", Short: "Manage the machines of the cluster", Args: usage(cobra.NoArgs)}
+	node := group(&cobra.Command{Use: "node", Short: "Manage the machines of the cluster"})
 	media := false
 	add := &cobra.Command{
 		Use:   "add <server|agent> <ssh-target>",
@@ -125,7 +136,7 @@ func newRoot() *cobra.Command {
 	}
 	apply.Flags().BoolVar(&strict, "strict", false, "stop if anything is not configured")
 
-	db := &cobra.Command{Use: "db", Short: "Manage the apps' databases", Args: usage(cobra.NoArgs)}
+	db := group(&cobra.Command{Use: "db", Short: "Manage the apps' databases"})
 	rotate := &cobra.Command{
 		Use:   "rotate <" + "sure|windmill|litellm" + ">",
 		Short: "Give an app's database a new password",
