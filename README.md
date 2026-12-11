@@ -271,7 +271,7 @@ qBittorrent and NZBGet behind the VPN, Jellyfin and Audiobookshelf. Sign in with
    kubectl -n media logs job/holyarrs-setup
    ```
 
-Every `k8s/lab.sh apply arr` runs the `holyarrs-setup` Job (`k8s/apps/arr/setup/holyarrs.py`). It
+Every `lab apply arr` runs the `holyarrs-setup` Job (`k8s/apps/arr/setup/holyarrs.py`). It
 adds what is missing and fixes what drifted, and changes nothing when all is in place:
 
 - Jellyfin: the admin account (`ADMIN_USER`, `ADMIN_PASSWORD`) on the first run, and the libraries
@@ -331,7 +331,7 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
    Lidarr open **Activity > Queue**; in qBittorrent and NZBGet (through their ingresses) open the
    download lists and look for items in the categories `tv`, `movies` and `music`. Wait for them to
    finish or remove them.
-2. Delete the old apps' Deployments, Services and Ingresses. `lab.sh apply` does not remove what a
+2. Delete the old apps' Deployments, Services and Ingresses. `lab apply` does not remove what a
    file no longer lists. Their config claims stay for now.
 
    ```bash
