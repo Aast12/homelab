@@ -30,7 +30,7 @@ Mutation commands perform real changes when invoked; --help and status are safe
 planning entrypoints. They require approved root Docker installation on a clean
 Debian 13 AMD64 node, trusted SSH host keys, sudo -n and a Ready k3s control node.
 Local prerequisites: Bash, ssh, python3, tar; gh only for the first artifact fetch.
-No creds.env, kubeconfig, key copying, Docker group grants or lab.sh apply.
+No creds.env, kubeconfig, key copying, Docker group grants or lab apply.
 Required environment: NOD_SSH_USER, NOD_SSH_KEY (path), NOD_CONTROL_HOST,
 NOD_HOSTNAME (DNS hostname only). NOD_DEFAULT_NODE is optional for deploy.
 Secrets and snapshots stay root-private on hosts. The immutable verified ZIP is

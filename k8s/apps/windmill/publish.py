@@ -76,7 +76,7 @@ def set_variable(name: str, value: str) -> None:
     else:
         must("POST", f"{w}/variables/create",
              {"path": f"f/finance/{name}", "value": value, "is_secret": True,
-              "description": "From a source Secret; k8s/lab.sh apply windmill refreshes it"})
+              "description": "From a source Secret; lab apply windmill refreshes it"})
     print(f"f/finance/{name} set")
 
 

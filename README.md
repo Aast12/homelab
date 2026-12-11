@@ -46,14 +46,23 @@ Home Assistant keeps its proxy settings outside the repo: open it once at
 
 ## 2. Install the cluster
 
+Install the `lab` CLI from the repository root (needs Go; the binary lands in `$(go env GOPATH)/bin`,
+which must be on your `PATH`). `lab` finds the repository from the folder you run it in, or from
+`LAB_REPO`.
+
+```bash
+go install ./cmd/lab
+lab --help
+```
+
 One machine is the control-plane node (`K3S_SERVER` in `k8s/cluster.env`); the others are workers.
 Add `--media` to any machine that holds the media library at `/data`.
 
 ```bash
 cp k8s/cluster.env.example k8s/cluster.env && $EDITOR k8s/cluster.env
-k8s/lab.sh node server [--media] <user@control-plane-node>
+lab node add server [--media] <user@control-plane-node>
 export KUBECONFIG=$PWD/k8s/kubeconfig
-k8s/lab.sh node agent [--media] <user@worker-node>     # once per worker
+lab node add agent [--media] <user@worker-node>     # once per worker
 ```
 
 A new media node needs the same library at `/data`, from a shared disk or a NAS.
@@ -61,14 +70,14 @@ A new media node needs the same library at `/data`, from a shared disk or a NAS.
 ## 3. Deploy
 
 ```bash
-k8s/lab.sh apply              # everything configured; prints what it skipped and why
-k8s/lab.sh apply sure arr     # only these apps
-k8s/lab.sh apply --strict     # stop if anything is not configured
+lab apply              # everything configured; prints what it skipped and why
+lab apply sure arr     # only these apps
+lab apply --strict     # stop if anything is not configured
 ```
 
 `apply` creates the namespaces and infrastructure first and is safe to re-run after any change.
 It creates each app's database password once and never changes it; to change one, run
-`k8s/lab.sh rotate-db <sure|windmill|litellm>`. An app is skipped until its inputs exist:
+`lab db rotate <sure|windmill|litellm>`. An app is skipped until its inputs exist:
 
 | Input | Needed by |
 |---|---|
@@ -79,7 +88,7 @@ It creates each app's database password once and never changes it; to change one
 
 ## 4. Secrets in Infisical
 
-1. Fill in `k8s/apps/infisical/secrets.env` and run `k8s/lab.sh apply infisical`. Keep
+1. Fill in `k8s/apps/infisical/secrets.env` and run `lab apply infisical`. Keep
    `ENCRYPTION_KEY` in your password manager: without it Infisical's data can't be read. Open
    `https://infisical.lab.alamst.me` and create the first account (it becomes the administrator).
 2. Create a project `homelab` and, in its `prod` environment, these folders and secrets
@@ -101,7 +110,7 @@ It creates each app's database password once and never changes it; to change one
 4. Project → Access Control → Machine Identities → Add Machine Identity to Project: `k3s` as
    `Viewer`.
 5. Put the client ID and secret in `k8s/infra/infisical-operator/secrets.env` and run
-   `k8s/lab.sh apply`.
+   `lab apply`.
 
 The operator copies each folder into a Kubernetes Secret every minute; pods pick up a changed value
 when they restart. A project slug or environment other than `homelab`/`prod` goes in
@@ -114,7 +123,7 @@ when they restart. A project slug or environment other than `homelab`/`prod` goe
 1. In Proton: Downloads → WireGuard configuration, GNU/Linux, turn on **NAT-PMP (Port
    Forwarding)**, pick a P2P server and create it. Copy the `PrivateKey` (shown once).
 2. Fill in `k8s/apps/arr/secrets.env` (one login, five API keys, the VPN key) and run
-   `k8s/lab.sh apply jellyfin arr`.
+   `lab apply jellyfin arr`.
 3. Run the [Windmill media setup](windmill/README.md#configure-the-media-apps). It connects the
    apps to each other and is safe to re-run.
 
@@ -122,7 +131,7 @@ Indexers (in Prowlarr) and quality profiles stay in the apps' own screens.
 
 ### Sure imports
 
-`k8s/lab.sh apply windmill` publishes the imports and serves the address the Shortcut sends files to
+`lab apply windmill` publishes the imports and serves the address the Shortcut sends files to
 (Nubank statements, Briq.mx exports). Set the values and the Shortcut as in
 [the workspace guide](windmill/README.md#sure-imports).
 

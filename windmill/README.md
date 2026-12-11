@@ -1,6 +1,6 @@
 # Homelab workspace
 
-Scripts live under `f/`. `k8s/lab.sh apply windmill` creates the workspace `homelab` and publishes
+Scripts live under `f/`. `lab apply windmill` creates the workspace `homelab` and publishes
 every module of `f/finance` in it, so nothing is set up by hand in the Windmill interface. Each script also gets a
 place in the PostgreSQL job queue and a run page.
 
@@ -43,7 +43,7 @@ Neither the upload service nor `publish.py` change: the job copies every key of 
 ### Set the values
 
 Each source keeps its values in its own Infisical folder (project `homelab`, environment `prod`). A folder reaches the cluster as the
-Secret of the same name in namespace `windmill`, and `k8s/lab.sh apply windmill` waits for every one of them and skips Windmill when one does not arrive.
+Secret of the same name in namespace `windmill`, and `lab apply windmill` waits for every one of them and skips Windmill when one does not arrive.
 Apply again after changing a value; a new `UPLOAD_TOKEN` takes effect within a few minutes without it.
 
 | Folder | Secret | Key | What it is |
@@ -123,7 +123,7 @@ the file and follow Windmill’s run retention; filed PDFs are stored with the a
 Do these in order, once, from a clean checkout of the merged `main` at the repository root. Nothing changes in the cluster before step 4.
 
 1. In Sure, create the Briq.mx account as type **Investment**, balance 0, currency MXN, and copy its UUID from its URL.
-2. In Infisical (project `homelab`, environment `prod`), create the folder `/briq` and add `BRIQ` with the value `{"sure_account_id":"<uuid>"}`. Do this before step 4: without it `k8s/lab.sh apply windmill` waits two minutes and then skips Windmill.
+2. In Infisical (project `homelab`, environment `prod`), create the folder `/briq` and add `BRIQ` with the value `{"sure_account_id":"<uuid>"}`. Do this before step 4: without it `lab apply windmill` waits two minutes and then skips Windmill.
 3. Check out merged `main`:
 
    ```bash
@@ -136,12 +136,12 @@ Do these in order, once, from a clean checkout of the merged `main` at the repos
 4. Apply and read what the publish job did:
 
    ```bash
-   k8s/lab.sh apply windmill
+   lab apply windmill
    kubectl -n windmill logs job/windmill-publish
    ```
 
    The log shows each variable `set`, each module of `f/finance` `published`, `sure-upload-token holds a new token` and `removed the old token nubank-upload`, and what it deleted that is not in the repository: `f/finance` scripts and the `f/banks` script, variables and folder. Uploads answer 502 for about 3 minutes, until the `sure-upload` pods read the new token: wait, then send again.
-5. Delete the old upload service, which `lab.sh` does not prune. Its Ingress claims `nubank.lab.alamst.me` just like the new one, so delete it right away:
+5. Delete the old upload service, which `lab` does not prune. Its Ingress claims `nubank.lab.alamst.me` just like the new one, so delete it right away:
 
    ```bash
    kubectl -n windmill delete deployment/nubank-upload service/nubank-upload ingress/nubank-upload secret/nubank-upload-token
@@ -172,15 +172,15 @@ Do these in order, once, from a clean checkout of the merged `main` at the repos
 
 ### Recovery
 
-- A refusal wrote nothing: fix the file or the setting and send it again. A wrong setting is fixed in Infisical, then `k8s/lab.sh apply windmill`. Rows posted to a wrong Sure account are deleted in Sure: Briq.mx transactions have the source `briq` and its purchases are the `BRIQMX` trades; Nubank transactions have the source `nubank`.
+- A refusal wrote nothing: fix the file or the setting and send it again. A wrong setting is fixed in Infisical, then `lab apply windmill`. Rows posted to a wrong Sure account are deleted in Sure: Briq.mx transactions have the source `briq` and its purchases are the `BRIQMX` trades; Nubank transactions have the source `nubank`.
 - If a run fails during a write (502), check the run and the account in Sure before sending the file again. Transaction external ids and the period-end valuation upsert are stable across retries, and purchases are matched by count.
-- If `k8s/lab.sh apply windmill` printed `skipped, not configured` for Windmill because `BRIQ` was missing, add the folder and key in Infisical (step 2 above) and apply again.
+- If `lab apply windmill` printed `skipped, not configured` for Windmill because `BRIQ` was missing, add the folder and key in Infisical (step 2 above) and apply again.
 
 ## Configure the media apps
 
 The on-demand script sets application logins, connects downloaders and configures libraries. Run it after applying Jellyfin and the media apps, and after changing their settings. The downloader init container still sets credentials on disk before the processes start.
 
-1. After `k8s/lab.sh apply jellyfin arr`, sign in to the Windmill dashboard and create an operator token in your user settings. In **Homelab**, create the **media** folder and restrict access to administrators. Set the CLI credentials in Bash:
+1. After `lab apply jellyfin arr`, sign in to the Windmill dashboard and create an operator token in your user settings. In **Homelab**, create the **media** folder and restrict access to administrators. Set the CLI credentials in Bash:
 
    ```bash
    set -euo pipefail

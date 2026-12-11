@@ -1,4 +1,4 @@
-# The media library: the folder /data on the media nodes (`lab.sh node ...
+# The media library: the folder /data on the media nodes (`lab node add ...
 # --media` labels a node and creates it). Every media app mounts it at /data,
 # so a path is the same on the node and in every app:
 #   /data/media/{movies,tv,music}      the library Jellyfin shows
@@ -43,7 +43,7 @@ spec:
     requests:
       storage: 500Gi
 ---
-# Creates the folder layout above; safe to re-run, and `lab.sh apply` runs it
+# Creates the folder layout above; safe to re-run, and `lab apply` runs it
 # on every apply.
 apiVersion: batch/v1
 kind: Job

@@ -1,0 +1,33 @@
+# Vets and tests the lab CLI (cmd/lab, internal/lab).
+name: Lab CLI
+
+on:
+  push:
+    paths:
+      - go.mod
+      - go.sum
+      - cmd/**
+      - internal/**
+      - .github/workflows/lab-cli.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - uses: actions/setup-go@v5.5.0
+        with:
+          go-version-file: go.mod
+
+      - run: go vet ./...
+
+      - run: go test -timeout 20m ./...
+
+      - run: go build -o "$RUNNER_TEMP/lab" ./cmd/lab
+
+      - run: '"$RUNNER_TEMP/lab" --help'
