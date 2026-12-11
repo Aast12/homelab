@@ -358,6 +358,17 @@ class HolyArrsSetup(unittest.TestCase):
         again, code, out = self.run_job()
         self.assertEqual(again.changed, 0, out)
 
+    def test_jellyfin_keys_in_an_error_answer_never_reach_the_log_or_the_exit_message(self):
+        self.fake.wizard_done = True
+        self.fake.jf_user = {"Name": "admin", "Password": PASSWORD}
+        self.fake.jf_keys.append({"AppName": "homelab", "AccessToken": "oldtoken42"})
+        self.fake.override["/jellyfin/Auth/Keys/oldtoken42"] = {"status": 500, "raw": b"oldtoken42 jf-key"}
+        module, code, out = self.run_job()
+        self.assertIn("HTTP 500", code + out)
+        for secret in ("oldtoken42", "jf-key"):
+            self.assertNotIn(secret, code)
+            self.assertNotIn(secret, out)
+
     def test_the_old_jellyfin_key_is_kept_when_holyarrs_cannot_get_its_own(self):
         self.fake.wizard_done = True
         self.fake.jf_user = {"Name": "admin", "Password": PASSWORD}
