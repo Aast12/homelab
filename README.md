@@ -177,17 +177,15 @@ Change it in HolyArrs under **My account** and, in the same apply, put a newly g
 `HOLYARRS_API_KEY` in `secrets.env` (the command above, replacing the old line). A password change
 in HolyArrs removes its API keys, and HolyArrs then refuses to start until the key file holds a new key.
 
-While both run, HolyArrs and Sonarr, Radarr and Lidarr watch the same library folders and both
-search for missing titles, so the same release can be downloaded twice. HolyArrs's docs say it
-reads new releases from each Source and searches missing titles by itself each night, and that a
-Source's **Use it for** setting (**Newest list**, **Automatic searches**, **Choose a release**)
-controls this; a title with **Keep up to date** off is skipped. These steps were not run in the UI.
-To avoid the doubling during the trial, in HolyArrs open **Settings > Sources**, and for each Source
-turn off **Newest list** and **Automatic searches** in **Use it for**, leaving **Choose a release**.
+Sonarr, Radarr and Lidarr stay up only until HolyArrs's import has read them; a later change removes
+them. Until then HolyArrs and the old apps watch the same library folders and both search for missing
+titles, so the same release can be downloaded twice. After the import, in each of Sonarr, Radarr
+and Lidarr turn off RSS sync in **Settings > Indexers** (RSS Sync Interval 0) and leave the existing
+titles as they are. HolyArrs does all the searching from then on.
 
-To roll back, delete the HolyArrs resources; the old apps are not touched. Deleting the entries
-from the kustomization is not how `lab.sh` removes things, and until the files are removed from
-`k8s/apps/arr` the next `apply arr` makes them again.
+To remove HolyArrs's own resources, delete them as below; the old apps are not touched. Deleting
+the entries from the kustomization is not how `lab.sh` removes things, and until the files are
+removed from `k8s/apps/arr` the next `apply arr` makes them again.
 
 ```bash
 kubectl -n media delete deployment/holyarrs service/holyarrs ingress/holyarrs job/holyarrs-setup
