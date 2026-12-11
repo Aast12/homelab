@@ -176,12 +176,14 @@ owner password it was first started with, so changing it in `secrets.env` does n
 Change it in HolyArrs under **My account** and, in the same apply, put a newly generated
 `HOLYARRS_API_KEY` in `secrets.env` (the command above, replacing the old line). A password change
 in HolyArrs removes its API keys, and HolyArrs then refuses to start until the key file holds a new key.
+`ADMIN_PASSWORD` in `secrets.env` stays the login of qBittorrent, NZBGet, Prowlarr and Jellyfin.
 
 Sonarr, Radarr and Lidarr stay up only until HolyArrs's import has read them; a later change removes
 them. Until then HolyArrs and the old apps watch the same library folders and both search for missing
 titles, so the same release can be downloaded twice. After the import, in each of Sonarr, Radarr
 and Lidarr turn off RSS sync in **Settings > Indexers** (RSS Sync Interval 0) and leave the existing
-titles as they are. HolyArrs does all the searching from then on.
+titles as they are. HolyArrs does all the searching from then on, and requests are made in HolyArrs,
+not Jellyseerr.
 
 To remove HolyArrs's own resources, delete them as below; the old apps are not touched. Deleting
 the entries from the kustomization is not how `lab.sh` removes things, and until the files are
