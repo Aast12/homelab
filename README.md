@@ -123,23 +123,28 @@ qBittorrent and NZBGet behind the VPN, Jellyfin and Audiobookshelf. Sign in with
    could not be set up:
 
    ```bash
-   kubectl -n media logs job/holyarrs-setup
+   kubectl -n media logs job/holyarrs-setup --ignore-not-found
    ```
 
 Every `k8s/lab.sh apply arr` runs the `holyarrs-setup` Job (`k8s/apps/arr/setup/holyarrs.py`). It
 adds what is missing and fixes what drifted, and changes nothing when all is in place:
 
 - Jellyfin: the admin account (`ADMIN_USER`, `ADMIN_PASSWORD`) on the first run, and the libraries
-  Movies, Shows and Music at `/data/media/movies`, `/data/media/tv` and `/data/media/music`. Jellyfin
+  Movies, Shows and Music at `/data/media/movies`, `/data/media/tv` and `/data/media/music`, and an
+  API key named `HolyArrs`. An API key named exactly `homelab` is removed. Jellyfin
   keeps the admin password it was first made with: to change it, change it in Jellyfin under
   **Dashboard > Users** and in `secrets.env`.
 - Prowlarr: its login, and a FlareSolverr indexer proxy with the tag `flaresolverr` (tag an indexer
   with it to use FlareSolverr). Applications named Sonarr, Radarr or Lidarr are removed; the ones
   HolyArrs makes stay.
 - qBittorrent: downloads to `/data/torrents` with the categories `holyarrs-movies`, `holyarrs-tv` and
-  `holyarrs-music`, and the old `tv`, `movies` and `music` categories removed when no torrent uses them.
-- NZBGet: its own login (`ADMIN_USER`), the folders under `/data/usenet`, the same three categories,
-  and the Usenet server when the optional `USENET_*` keys are filled in.
+  `holyarrs-music`, and the old `tv`, `movies` and `music` categories removed when no torrent uses them
+  (the log says `in use, kept` for one that is used).
+- NZBGet: its own login (`ADMIN_USER`), the folders under `/data/usenet`, and the Usenet server when
+  the optional `USENET_*` keys are filled in (`USENET_SSL` is `yes`, `no`, `true`, `false`, `1` or `0`;
+  the server is named after `USENET_HOST`). It ends with exactly three categories, `holyarrs-movies`,
+  `holyarrs-tv` and `holyarrs-music`: any other category is cleared, and applying renames the old
+  `tv`, `movies` and `music` ones and restarts NZBGet.
 - HolyArrs: the library folders, qBittorrent and NZBGet as downloaders, Prowlarr as the search
   Source, and Jellyfin as the media server with an API key named `HolyArrs` made in Jellyfin.
 
@@ -153,6 +158,9 @@ To check it, run `k8s/lab.sh apply arr` again: the log ends with `done: 0 change
 **Settings > Library folders** shows the three folders with no warning, **Settings > Downloaders**
 shows both as Working, **Settings > Sources** has the Prowlarr link, and **Settings > Media servers**
 shows Jellyfin as working after **Test**.
+
+The Job's tests run from the repository root with
+`python3 -m unittest discover -s k8s/apps/arr/setup`.
 
 Changing the password: `ADMIN_PASSWORD` needs at least 8 characters for HolyArrs. HolyArrs keeps the
 owner password it was first started with, so changing it in `secrets.env` does not change it there.
@@ -170,64 +178,63 @@ keys, and HolyArrs then refuses to start until the key file holds a new key. `AD
 #### Moving from Sonarr, Radarr, Lidarr, Bazarr and Jellyseerr
 
 Do this once, after the HolyArrs import screen has read the old apps (**Settings > Import from other
-apps**, which only reads them) and you are happy with what it brought in. It deletes the old apps and
-their settings.
+apps**, which only reads them) and you are happy with what it brought in. Start from a checkout of
+the merged default branch with `k8s/apps/arr/secrets.env` in place.
 
-1. Start from a checkout of the merged default branch with `k8s/apps/arr/secrets.env` in place. The
-   old keys `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY` and the subtitle
-   settings in it are no longer read; delete those lines.
-2. Apply, then read the Job's log. It removes the old applications from Prowlarr and ends with
-   `done: N changes`:
+1. Check that the old apps have nothing downloading. Applying renames NZBGet's categories and
+   restarts it, which would misroute anything an old app still has queued. In Sonarr, Radarr and
+   Lidarr open **Activity > Queue**; in qBittorrent and NZBGet (through their ingresses) open the
+   download lists and look for items in the categories `tv`, `movies` and `music`. Wait for them to
+   finish or remove them.
+2. Delete the old apps' Deployments, Services and Ingresses. `lab.sh apply` does not remove what a
+   file no longer lists. Their config claims stay for now.
+
+   ```bash
+   for app in sonarr radarr lidarr bazarr jellyseerr; do
+     kubectl -n media delete deployment/$app service/$app ingress/$app --ignore-not-found
+   done
+   ```
+
+3. In `k8s/apps/arr/secrets.env` delete the old keys `SONARR_API_KEY`, `RADARR_API_KEY`,
+   `LIDARR_API_KEY`, `BAZARR_API_KEY` and the subtitle settings; they are not read. The apply in the
+   next step changes the `arr` Secret, so it restarts Prowlarr, HolyArrs and the downloads Pod once:
+   the VPN reconnects and downloads pause and resume.
+4. Apply, then read the Job's log. It removes the old applications from Prowlarr and the `homelab` API
+   key from Jellyfin, and ends with `done: N changes`. Applying Windmill removes the old media script,
+   its variables and its folder:
 
    ```bash
    k8s/lab.sh apply arr
-   kubectl -n media logs job/holyarrs-setup
+   kubectl -n media logs job/holyarrs-setup --ignore-not-found
+   k8s/lab.sh apply windmill
    ```
 
-3. Delete the old apps. `lab.sh apply` does not remove what a file no longer lists. The second
-   command deletes the old apps' settings and databases (their `*-config` claims) for good.
-
-   ```bash
-   for app in sonarr radarr lidarr bazarr jellyseerr; do
-     kubectl -n media delete deployment/$app service/$app ingress/$app
-   done
-   for app in sonarr radarr lidarr bazarr jellyseerr; do
-     kubectl -n media delete pvc/$app-config
-   done
-   ```
-
-4. Delete the media script from Windmill. Sign in to the Windmill dashboard, open the **media** folder
-   under **Homelab**, delete the script `configure` and the variables `settings` and `jellyfin_api_key`
-   (both under **Variables**), then delete the folder. With the API instead, the operator token goes in
-   `WM_TOKEN` and the same deletions are API calls:
-
-   ```bash
-   read -rsp 'Windmill operator token: ' WM_TOKEN; echo
-   W=https://windmill.lab.alamst.me/api/w/homelab
-   curl -fsS -X POST -H "Authorization: Bearer $WM_TOKEN" "$W/scripts/delete/p/f/media/configure"
-   for call in variables/delete/f/media/settings variables/delete/f/media/jellyfin_api_key folders/delete/media; do
-     curl -fsS -X DELETE -H "Authorization: Bearer $WM_TOKEN" "$W/$call"
-   done
-   ```
-
-5. Verify. The Job log ends with `done: 0 changes` after a second `k8s/lab.sh apply arr`;
-   `kubectl -n media get deploy,svc,ingress,pvc` lists none of the five old apps; Prowlarr under
+5. Verify. A second `k8s/lab.sh apply arr` ends the Job log with `done: 0 changes`;
+   `kubectl -n media get deploy,svc,ingress` lists none of the five old apps; Prowlarr under
    **Settings > Apps** has only the applications named `HolyArrs ...`; and HolyArrs's pages in the list
    above all work.
+6. Last, only once HolyArrs works: delete the old apps' config claims. This deletes the old apps'
+   settings and databases for good.
+
+   ```bash
+   for app in sonarr radarr lidarr bazarr jellyseerr; do
+     kubectl -n media delete pvc/$app-config --ignore-not-found
+   done
+   ```
 
 To remove HolyArrs's own resources, delete them as below. Deleting the entries from the kustomization
 is not how `lab.sh` removes things, and until the files are removed from `k8s/apps/arr` the next
 `apply arr` makes them again.
 
 ```bash
-kubectl -n media delete deployment/holyarrs service/holyarrs ingress/holyarrs job/holyarrs-setup
+kubectl -n media delete deployment/holyarrs service/holyarrs ingress/holyarrs job/holyarrs-setup --ignore-not-found
 ```
 
 The `holyarrs-config` claim (HolyArrs's database) stays, so a later start finds its data. Delete it
 only to start HolyArrs from nothing; this is data loss:
 
 ```bash
-kubectl -n media delete pvc/holyarrs-config
+kubectl -n media delete pvc/holyarrs-config --ignore-not-found
 ```
 
 Also delete the `HolyArrs ...` applications in Prowlarr (**Settings > Apps**) and the `HolyArrs`
