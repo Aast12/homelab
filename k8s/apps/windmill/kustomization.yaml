@@ -5,11 +5,11 @@ resources:
   - postgres.yaml
   - helmchart.yaml
   - publish.yaml
-  - nubank-upload.yaml
+  - sure-upload.yaml
   - ../../../windmill
   - infisical-secret.yaml
 configMapGenerator:
   - name: windmill-publish
     files: [publish.py]
-  - name: nubank-upload
-    files: [nubank_upload.py]
+  - name: sure-upload
+    files: [sure_upload.py]

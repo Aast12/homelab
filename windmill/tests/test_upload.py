@@ -16,15 +16,17 @@ import unittest.mock
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from f.finance import importer
+
 spec = importlib.util.spec_from_file_location(
-    "nubank_upload", pathlib.Path(__file__).parents[2] / "k8s/apps/windmill/nubank_upload.py")
+    "sure_upload_service", pathlib.Path(__file__).parents[2] / "k8s/apps/windmill/sure_upload.py")
 up = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(up)
 
-PDF = b"%PDF-1.4 statement"
+FILE = b"%PDF-1.4 whatever the file is"
 TOKEN = "windmill-token"
 JOB = uuid.uuid4().hex
-SUBMIT = "/api/w/homelab/jobs/run/p/f/banks/nubank"
+SCRIPT = "/api/w/homelab/jobs/run/p/f/finance/sure_import"
 POLL = f"/api/w/homelab/jobs_u/completed/get_result_maybe/{JOB}"
 DONE = {"started": True, "success": True, "completed": True, "result": "imported\n"}
 
@@ -40,7 +42,7 @@ class Clock:
 
 
 class FakeWindmill(BaseHTTPRequestHandler):
-    """Answers only the exact submit and poll paths; `polls_left` polls say the job still runs."""
+    """Answers only the exact submit paths and the poll path; `polls_left` polls say the job still runs."""
 
     clock = Clock()
     requests = []
@@ -62,7 +64,7 @@ class FakeWindmill(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeWindmill.requests.append(("POST", self.path, self.headers["Authorization"]))
-        if self.path != SUBMIT:
+        if self.path != SCRIPT:
             return self.reply("", 404)
         if FakeWindmill.redirect:
             return self.reply("", 302, "/api/w/homelab/elsewhere")
@@ -119,8 +121,8 @@ class Upload(unittest.TestCase):
         (pathlib.Path(self.secrets.name) / "UPLOAD_TOKEN").write_text(value)
         (pathlib.Path(self.secrets.name) / "WINDMILL_TOKEN").write_text(TOKEN)
 
-    def post(self, body=PDF, path="/import", headers=None, length=None):
-        headers = {"X-Token": "s3cret", "Content-Type": "application/pdf", **(headers or {})}
+    def post(self, body=FILE, path="/import", headers=None, length=None):
+        headers = {"X-Token": "s3cret", "Content-Type": "application/octet-stream", **(headers or {})}
         conn = http.client.HTTPConnection("127.0.0.1", self.servers[1].server_port)
         conn.putrequest("POST", path)
         for name, value in headers.items():
@@ -135,19 +137,49 @@ class Upload(unittest.TestCase):
         response = conn.getresponse()
         return response.status, response.read().decode()
 
-    def test_raw_pdf_is_imported_and_answered_as_text(self):
+    def test_a_raw_body_is_imported_and_answered_as_text(self):
         self.assertEqual(self.post(), (200, "imported\n"))
         auth = "Bearer " + TOKEN
-        self.assertEqual(FakeWindmill.requests, [("POST", SUBMIT, auth), ("GET", POLL, auth), ("GET", POLL, auth)])
-        self.assertEqual(FakeWindmill.submitted, [{"pdf": base64.b64encode(PDF).decode(), "dry_run": False}])
+        self.assertEqual(FakeWindmill.requests, [("POST", SCRIPT, auth), ("GET", POLL, auth), ("GET", POLL, auth)])
+        self.assertEqual(FakeWindmill.submitted, [{"file": base64.b64encode(FILE).decode(), "dry_run": False}])
 
-    def test_multipart_pdf_part_is_found(self):
-        form = (b'--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n'
-                b'--b\r\nContent-Disposition: form-data; name="file"; filename="s.pdf"\r\n'
-                b'Content-Type: application/pdf\r\n\r\n' + PDF + b'\r\n--b--\r\n')
-        status, _ = self.post(form, headers={"Content-Type": "multipart/form-data; boundary=b"})
-        self.assertEqual(status, 200)
-        self.assertEqual(FakeWindmill.submitted[0]["pdf"], base64.b64encode(PDF).decode())
+    def test_every_kind_of_file_goes_unchanged_to_the_one_script_whatever_its_content_or_content_type(self):
+        for body, ctype in ((b"%PDF-1.4 x", "application/pdf"), (b"Fecha,Descripcion\r\n1,2", "text/csv"), (b"\xff\x00\x01", "x/y"),
+                            (b"hello", "application/pdf"), (b"\xef\xbb\xbfa,b\n", "text/plain")):
+            FakeWindmill.requests, FakeWindmill.submitted, FakeWindmill.polls_left = [], [], 1
+            with self.subTest(body=body):
+                self.assertEqual(self.post(body, headers={"Content-Type": ctype}), (200, "imported\n"))
+                self.assertEqual(FakeWindmill.requests[0], ("POST", SCRIPT, "Bearer " + TOKEN))
+                self.assertEqual(FakeWindmill.submitted, [{"file": base64.b64encode(body).decode(), "dry_run": False}])
+
+    def multipart(self, *parts):
+        return b"".join(b"--b\r\n" + part + b"\r\n" for part in parts) + b"--b--\r\n", {"Content-Type": "multipart/form-data; boundary=b"}
+
+    def test_a_multipart_file_is_found_with_its_bytes(self):
+        data = "Depósito".encode("cp1252") + b"\r\n"
+        form, headers = self.multipart(b'Content-Disposition: form-data; name="note"\r\n\r\nhi',
+                                       b'Content-Disposition: form-data; name="file"; filename="briq.csv"\r\n'
+                                       b"Content-Type: text/csv\r\n\r\n" + data)
+        self.assertEqual(self.post(form, headers=headers)[0], 200)
+        self.assertEqual(base64.b64decode(FakeWindmill.submitted[0]["file"]), data)
+
+    def test_the_first_part_with_a_filename_is_the_file(self):
+        form, headers = self.multipart(b'Content-Disposition: form-data; name="a"\r\n\r\nfirst',
+                                       b'Content-Disposition: form-data; name="b"; filename="one.pdf"\r\n\r\nsecond',
+                                       b'Content-Disposition: form-data; name="c"; filename="two.pdf"\r\n\r\nthird')
+        self.post(form, headers=headers)
+        self.assertEqual(base64.b64decode(FakeWindmill.submitted[0]["file"]), b"second")
+
+    def test_a_part_without_a_filename_is_the_file_when_none_has_one(self):
+        form, headers = self.multipart(b'Content-Disposition: form-data; name="file"\r\n\r\nbody')
+        self.post(form, headers=headers)
+        self.assertEqual(base64.b64decode(FakeWindmill.submitted[0]["file"]), b"body")
+
+    def test_a_multipart_without_a_part_is_refused_before_windmill(self):
+        for ctype, body in (("multipart/form-data; boundary=b", b"--b--\r\n"), ("multipart/form-data", b"x")):
+            with self.subTest(ctype=ctype):
+                self.assertEqual(self.post(body, headers={"Content-Type": ctype}), (422, "Not imported: no file in the upload"))
+        self.assertEqual(FakeWindmill.requests, [])
 
     def test_dry_run_is_a_query_key_not_any_text_in_the_path(self):
         for path, dry_run in (("/import?dry_run", True), ("/import?x=1&dry_run=1", True), ("/import?note=dry_run", False)):
@@ -170,7 +202,7 @@ class Upload(unittest.TestCase):
 
     def test_truncated_body_is_refused_before_windmill(self):
         with socket.create_connection(("127.0.0.1", self.servers[1].server_port)) as conn:
-            conn.sendall(b"POST /import HTTP/1.0\r\nX-Token: s3cret\r\nContent-Length: 100\r\n\r\n" + PDF)
+            conn.sendall(b"POST /import HTTP/1.0\r\nX-Token: s3cret\r\nContent-Length: 100\r\n\r\n" + FILE)
             conn.shutdown(socket.SHUT_WR)
             reply = conn.makefile("rb").read()
         self.assertTrue(reply.startswith(b"HTTP/1.0 400 "), reply)
@@ -178,20 +210,18 @@ class Upload(unittest.TestCase):
 
     def test_bad_sizes(self):
         for length in ("0", "abc", "-5", str(up.MAX_BYTES + 1)):
-            self.assertEqual(self.post(length=length)[0], 413)
+            self.assertEqual(self.post(length=length), (413, "send one file of at most 25 MiB"))
 
-    def test_not_a_pdf(self):
-        self.assertEqual(self.post(b"hello")[0], 422)
-        form = b'--b\r\nContent-Disposition: form-data; name="f"\r\n\r\nhello\r\n--b--\r\n'
-        self.assertEqual(self.post(form, headers={"Content-Type": "multipart/form-data; boundary=b"})[0], 422)
-        self.assertEqual(self.post(b"x", headers={"Content-Type": "multipart/form-data"})[0], 422)
-        self.assertEqual(FakeWindmill.requests, [])
+    def test_the_size_the_service_accepts_is_the_size_the_importer_accepts(self):
+        self.assertEqual(up.MAX_BYTES, importer.MAX_BYTES)
 
     def test_failed_jobs(self):
         fail = lambda name: {"completed": True, "success": False,
                              "result": {"error": {"name": name, "message": "why"}}}
-        FakeWindmill.result = fail("StatementError")
+        FakeWindmill.result = fail("Refused")
         self.assertEqual(self.post(), (422, "Not imported: why"))
+        FakeWindmill.result = fail("ValueError")
+        self.assertEqual(self.post()[0], 502)
         FakeWindmill.result = fail("RuntimeError")
         self.assertEqual(self.post(), (502, f"Import did not finish: why (Windmill job {JOB})"))
         FakeWindmill.result = {"completed": True, "success": False, "result": None}
@@ -223,7 +253,7 @@ class Upload(unittest.TestCase):
     def test_redirects_from_windmill_are_not_followed(self):
         FakeWindmill.redirect = True
         self.assertEqual(self.post()[0], 502)
-        self.assertEqual(FakeWindmill.requests, [("POST", SUBMIT, "Bearer " + TOKEN)])
+        self.assertEqual(FakeWindmill.requests, [("POST", SCRIPT, "Bearer " + TOKEN)])
 
 
 if __name__ == "__main__":
