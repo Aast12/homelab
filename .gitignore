@@ -26,16 +26,11 @@ core/homeassistant/db_storage/
 .storage
 .cloud
 
-bazarr/
 media/config/
 gluetun/
-jellyseerr/
-lidarr/
 nzbget/
 prowlarr/
 qbittorrent/
-radarr/
-sonarr/
 ytdl-sub/
 k8s/cluster.env
 k8s/kubeconfig

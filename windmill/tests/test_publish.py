@@ -28,7 +28,8 @@ SOURCES = {"UPLOAD_TOKEN": "upload-secret", "SURE_API_KEY": "key", "NUBANK_DEBIT
            "NUBANK_CREDIT": '{"statement_ref": "2"}', "BRIQ": '{"sure_account_id": "x"}'}
 ENTRY = "f/finance/sure_import"
 LEFTOVERS = ("workspaces/exists", "folders/exists/finance", "scripts/exists/p/f/banks/nubank",
-             "variables/exists/f/banks/", "folders/exists/banks")
+             "variables/exists/f/banks/", "folders/exists/banks", "scripts/exists/p/f/media/configure",
+             "variables/exists/f/media/", "folders/exists/media")
 real_open, real_listdir = open, os.listdir
 
 
@@ -47,7 +48,7 @@ class Reply:
 
 
 class Stack:
-    """An install that still has the f/banks leftovers; records every request as (method, path, body).
+    """An install that still has the f/banks and f/media leftovers; records every request as (method, path, body).
 
     `scripts` are the f/finance scripts Windmill already has, `tokens` its tokens as (label, prefix), and
     `kept_token` the token the Secret already holds, if any, and `published` how the modules already stand
@@ -207,7 +208,7 @@ class Variables(unittest.TestCase):
                 self.assertEqual(len(stack.bodies("/scripts/create")), len(modules()))
                 self.assertEqual(len(stack.bodies("/users/tokens/create")), 1)
                 self.assertIn(("f/finance/briq", bad), [(b["path"], b["value"]) for b in stack.bodies("/variables/create")])
-                self.assertEqual(stack.deletes()[-1], ("DELETE", "/w/homelab/folders/delete/banks"))
+                self.assertEqual(stack.deletes()[-1], ("DELETE", "/w/homelab/folders/delete/media"))
 
 
 class Token(unittest.TestCase):
@@ -245,7 +246,10 @@ class Cleanup(unittest.TestCase):
             ("POST", f"{w}/scripts/delete/p/f/finance/old_importer"), ("POST", f"{w}/scripts/delete/p/f/finance/stale"),
             ("POST", f"{w}/scripts/delete/p/f/banks/nubank"),
             *[("DELETE", f"{w}/variables/delete/f/banks/{n}") for n in ("sure_api_key", "nubank_debit", "nubank_credit")],
-            ("DELETE", f"{w}/folders/delete/banks")])
+            ("DELETE", f"{w}/folders/delete/banks"),
+            ("POST", f"{w}/scripts/delete/p/f/media/configure"),
+            *[("DELETE", f"{w}/variables/delete/f/media/{n}") for n in ("settings", "jellyfin_api_key")],
+            ("DELETE", f"{w}/folders/delete/media")])
         first = next(i for i, (m, p, _) in enumerate(stack.requests) if (m, p) == stack.deletes()[0])
         before = [p for _, p, _ in stack.requests[:first]]
         self.assertTrue(any(p.endswith("/scripts/create") for p in before) and any("tokens/create" in p for p in before))
