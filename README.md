@@ -136,13 +136,20 @@ drifted, and changes nothing when all is in place:
   its indexers to them as well as to the old apps;
 - Jellyfin as the media server, with an API key named `HolyArrs` that the Job makes in Jellyfin.
 
+HolyArrs fetches titles, artwork and charts from the HolyArrs metadata server (holyarrs.com).
+
 Setting it up the first time:
 
-1. Add the new key to `k8s/apps/arr/secrets.env` (`lab.sh` skips `arr` until it is filled in):
+1. Add the new key to `k8s/apps/arr/secrets.env` before anything else. Until it is there,
+   `lab.sh apply arr` skips the whole media folder, and `--strict` stops every apply:
 
    ```bash
-   echo "HOLYARRS_API_KEY=hak_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" >> k8s/apps/arr/secrets.env
+   printf '\nHOLYARRS_API_KEY=%s\n' "hak_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" >> k8s/apps/arr/secrets.env
    ```
+
+   Adding the key changes the `arr` Secret, so the first apply restarts the old apps and the
+   downloads pod once: the VPN reconnects and running downloads pause and resume. Every later
+   change to `secrets.env` does the same, as today.
 
 2. Run `k8s/lab.sh apply arr`, then read the Job's log. It ends with `done: N changes` and fails with
    the reason when something could not be set up:
@@ -164,8 +171,35 @@ To check it, run `k8s/lab.sh apply arr` again: the log ends with `done: 0 change
 shows both as Working, **Settings > Sources** has the Prowlarr link, and **Settings > Media servers**
 shows Jellyfin as working after **Test**.
 
-To roll back, delete the HolyArrs Deployment (`kubectl -n media delete deploy holyarrs`); the old apps
-are not touched. Until its files are removed from `k8s/apps/arr`, the next `apply arr` makes it again.
+Changing the password: `ADMIN_PASSWORD` needs at least 8 characters for HolyArrs. HolyArrs keeps the
+owner password it was first started with, so changing it in `secrets.env` does not change it there.
+Change it in HolyArrs under **My account** and, in the same apply, put a newly generated
+`HOLYARRS_API_KEY` in `secrets.env` (the command above, replacing the old line). A password change
+in HolyArrs removes its API keys, and HolyArrs then refuses to start until the key file holds a new key.
+
+While both run, HolyArrs and Sonarr, Radarr and Lidarr watch the same library folders and both
+search for missing titles, so the same release can be downloaded twice. HolyArrs's docs say it
+reads new releases from each Source and searches missing titles by itself each night, and that a
+Source's **Use it for** setting (**Newest list**, **Automatic searches**, **Choose a release**)
+controls this; a title with **Keep up to date** off is skipped. These steps were not run in the UI.
+To avoid the doubling during the trial, in HolyArrs open **Settings > Sources**, and for each Source
+turn off **Newest list** and **Automatic searches** in **Use it for**, leaving **Choose a release**.
+
+To roll back, delete the HolyArrs resources; the old apps are not touched. Deleting the entries
+from the kustomization is not how `lab.sh` removes things, and until the files are removed from
+`k8s/apps/arr` the next `apply arr` makes them again.
+
+```bash
+kubectl -n media delete deployment/holyarrs service/holyarrs ingress/holyarrs job/holyarrs-setup
+```
+
+The `holyarrs-config` claim (HolyArrs's database) stays, so a later start finds its data. Delete it
+only to start HolyArrs from nothing; this is data loss:
+
+```bash
+kubectl -n media delete pvc/holyarrs-config
+```
+
 Also delete the three `HolyArrs ...` applications in Prowlarr (**Settings > Apps**) and the `HolyArrs`
 API key in Jellyfin (**Dashboard > API Keys**).
 
