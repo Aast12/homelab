@@ -5,6 +5,7 @@ resources:
   - prowlarr.yaml
   - holyarrs.yaml
   - downloads.yaml
+  - infisical-secret.yaml
 secretGenerator:
   - name: arr
     namespace: media
