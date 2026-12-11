@@ -395,18 +395,18 @@ func (k *Kube) NodeExists(name string) (bool, error) {
 	return err == nil, err
 }
 
-// ClusterNode is what a node of the cluster reports about its machine.
+// ClusterNode is a node of the cluster with the CPU architecture it reports.
 type ClusterNode struct {
-	Name, OSImage, Arch string
+	Name, Arch string
 }
 
-// ClusterNodes lists the nodes of the cluster, waiting up to timeout.
-func (k *Kube) ClusterNodes(timeout time.Duration) ([]ClusterNode, error) {
-	cs, err := k.lookup.KubernetesClientSet()
+// ClusterNodes lists the nodes of the cluster.
+func (k *Kube) ClusterNodes() ([]ClusterNode, error) {
+	cs, err := k.clientset()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := withTimeout()
 	defer cancel()
 	list, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -414,7 +414,7 @@ func (k *Kube) ClusterNodes(timeout time.Duration) ([]ClusterNode, error) {
 	}
 	nodes := []ClusterNode{}
 	for _, n := range list.Items {
-		nodes = append(nodes, ClusterNode{n.Name, n.Status.NodeInfo.OSImage, n.Status.NodeInfo.Architecture})
+		nodes = append(nodes, ClusterNode{n.Name, n.Status.NodeInfo.Architecture})
 	}
 	return nodes, nil
 }

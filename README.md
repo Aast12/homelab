@@ -79,11 +79,9 @@ when anything stops k3s from working. A new machine needs:
 - key login over ssh for your user, and `sudo` (passwordless, or `node add` asks for the password)
 - cgroup v2 with the memory controller (on a Raspberry Pi, `cgroup_memory=1 cgroup_enable=memory` in `cmdline.txt`)
 - a synchronised clock, swap off, and 20 GB free
-- a stable address on the same network as `CLUSTER_VIP`, and not `CLUSTER_VIP` itself
+- a stable address: the check verifies the machine is not holding `CLUSTER_VIP` (the floating address) and has an address inside that network; keep that address fixed
 - a host name no other node uses
 - for `--media`, `/data` mounted from the shared disk or NAS
-
-A new media node needs the same library at `/data`, from a shared disk or a NAS.
 
 ## 3. Deploy
 

@@ -78,7 +78,6 @@ func TestExitCodes(t *testing.T) {
 		{"doctor outside the repository", notARepo, nil, []string{"doctor"}, 1, "FAIL  repo"},
 		{"doctor with an unreachable cluster", repo, append([]string{"KUBECONFIG=" + filepath.Join(repo, "none")}, env...), []string{"doctor"}, 1, "FAIL  kubeconfig"},
 		{"status outside the repository", notARepo, nil, []string{"status"}, 1, "not inside the homelab repository"},
-		{"node check refuses an option as target", repo, env, []string{"node", "check", "--", "-oProxyCommand=x"}, 1, "must not be empty or start with -"},
 		{"node check reports a refused login", noLogin, noLoginEnv, []string{"node", "check", "me@box"}, 1, "FAIL  ssh"},
 		{"ssh exit status passes through", repo, env, []string{"node", "add", "agent", "host"}, 7, ""},
 	}

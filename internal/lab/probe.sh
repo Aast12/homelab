@@ -3,16 +3,13 @@ server=$1
 port=6443
 
 emit() { printf '%s=%s\n' "$1" "$2"; }
-has() { command -v "$1" >/dev/null 2>&1; }
+has() { command -v "$1" >/dev/null 2>&1 </dev/null; }
 one() { tr -d '\r\n' | cut -c1-200; }
 
-emit kernel "$(uname -s 2>/dev/null | one)"
-emit arch "$(uname -m 2>/dev/null | one)"
-emit hostname "$(hostname 2>/dev/null | one)"
-emit uid "$(id -u 2>/dev/null | one)"
-if [ -r /etc/os-release ]; then
-	emit distro "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -n 1 | tr -d '"' | one)"
-fi
+emit kernel "$(uname -s </dev/null 2>/dev/null | one)"
+emit arch "$(uname -m </dev/null 2>/dev/null | one)"
+emit hostname "$(hostname </dev/null 2>/dev/null | one)"
+emit uid "$(id -u </dev/null 2>/dev/null | one)"
 if [ -d /run/systemd/system ]; then emit systemd yes; else emit systemd no; fi
 
 if ! has sudo; then
@@ -28,18 +25,29 @@ for u in k3s k3s-agent; do
 	if [ -f "/etc/systemd/system/$u.service" ]; then units="$units $u"; fi
 done
 emit k3s_units "$units"
-for bin in "$(command -v k3s 2>/dev/null)" /usr/local/bin/k3s; do
+for bin in "$(command -v k3s </dev/null 2>/dev/null)" /usr/local/bin/k3s; do
 	if [ -n "$bin" ] && [ -x "$bin" ]; then
-		emit k3s_version "$("$bin" --version 2>/dev/null | sed -n 's/^k3s version \([^ ]*\).*/\1/p' | head -n 1 | one)"
+		emit k3s_version "$("$bin" --version </dev/null 2>/dev/null | sed -n 's/^k3s version \([^ ]*\).*/\1/p' | head -n 1 | one)"
 		break
 	fi
 done
 
 reach=unknown
 if has nc; then
-	if nc -z -w 3 "$server" "$port" </dev/null >/dev/null 2>&1; then reach=yes; else reach=no; fi
-elif has curl; then
-	curl -sk --connect-timeout 3 -o /dev/null "https://$server:$port" </dev/null >/dev/null 2>&1
+	out=$(nc -z -w 3 -- "$server" "$port" </dev/null 2>&1)
+	case $? in
+	0) reach=yes ;;
+	2 | 64) ;;
+	*)
+		case $out in
+		*[Uu]sage* | *nvalid\ option* | *nrecognized\ option* | *llegal\ option*) ;;
+		*) reach=no ;;
+		esac
+		;;
+	esac
+fi
+if [ "$reach" = unknown ] && has curl; then
+	curl -sk --connect-timeout 3 --max-time 6 -o /dev/null "https://$server:$port" </dev/null >/dev/null 2>&1
 	case $? in
 	6 | 7 | 28) reach=no ;;
 	*) reach=yes ;;
@@ -48,11 +56,15 @@ fi
 emit server_reach "$reach"
 
 if has ip; then
-	emit addrs "$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | tr '\n' ' ' | one)"
+	emit addrs "$(ip -4 -o addr show scope global </dev/null 2>/dev/null | awk '{print $4}' | tr '\n' ' ' | one)"
 fi
 
-emit ntp "$(timedatectl show -p NTPSynchronized --value 2>/dev/null | one)"
-emit swap_lines "$(cat /proc/swaps 2>/dev/null | wc -l | tr -d ' ')"
+emit ntp "$(timedatectl show -p NTPSynchronized --value </dev/null 2>/dev/null | one)"
+if [ -r /proc/swaps ]; then
+	emit swap_lines "$(wc -l </proc/swaps | tr -d ' ')"
+else
+	emit swap_lines ""
+fi
 
 if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
 	emit cgroup_v2 yes
@@ -65,7 +77,7 @@ if cat /proc/device-tree/model 2>/dev/null | tr -d '\0' | grep -q 'Raspberry Pi'
 for m in overlay br_netfilter; do
 	if grep -q "^$m " /proc/modules 2>/dev/null || [ -d "/sys/module/$m" ] ||
 		{ [ "$m" = overlay ] && grep -qw overlay /proc/filesystems 2>/dev/null; } ||
-		{ has modinfo && modinfo "$m" >/dev/null 2>&1; }; then
+		{ has modinfo && modinfo "$m" </dev/null >/dev/null 2>&1; }; then
 		emit "module_$m" yes
 	else
 		emit "module_$m" no
@@ -76,10 +88,10 @@ if has curl; then emit curl yes; else emit curl no; fi
 
 dir=/var/lib
 [ -d "$dir" ] || dir=/
-emit disk_free_kb "$(df -Pk "$dir" 2>/dev/null | awk 'NR==2{print $4}' | one)"
+emit disk_free_kb "$(df -Pk "$dir" </dev/null 2>/dev/null | awk 'NR==2{print $4}' | one)"
 
-emit firewall_ufw "$(systemctl is-active ufw 2>/dev/null | one)"
-emit firewall_firewalld "$(systemctl is-active firewalld 2>/dev/null | one)"
+emit firewall_ufw "$(systemctl is-active ufw </dev/null 2>/dev/null | one)"
+emit firewall_firewalld "$(systemctl is-active firewalld </dev/null 2>/dev/null | one)"
 
 if [ ! -d /data ]; then
 	emit data none

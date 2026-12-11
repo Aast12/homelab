@@ -100,7 +100,7 @@ func TestCheckNodeInputRefusesOptionLookingTargets(t *testing.T) {
 }
 
 func TestCheckNodeInputRefusesUnsafeServer(t *testing.T) {
-	for _, server := range []string{"a b", "a'b", `a"b`, "a;b", "a$(x)", "a`x`", "a|b", "a&b", "a\nb", "a>b", ""} {
+	for _, server := range []string{"a b", "a'b", `a"b`, "a;b", "a$(x)", "a`x`", "a|b", "a&b", "a\nb", "a>b", "-oProxyCommand=x", ""} {
 		env := nodeEnv(t)
 		env.file["K3S_SERVER"] = server
 		if err := checkNodeInput("host", env); err == nil {

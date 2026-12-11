@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func startSSHD(t *testing.T) sshMachine {
 	loopback := netip.MustParseAddr("127.0.0.1")
 	c, err := testcontainers.Run(ctx, sshdImage,
 		testcontainers.WithName(fmt.Sprintf("lab-node-check-it-%d", os.Getpid())),
-		testcontainers.WithCmd("sh", "-c", "apt-get update -qq && apt-get install -y -qq openssh-server >/dev/null && mkdir -p /run/sshd && exec /usr/sbin/sshd -D -e"),
+		testcontainers.WithCmd("sh", "-c", "apt-get update -qq && apt-get install -y -qq openssh-server iproute2 >/dev/null && mkdir -p /run/sshd && exec /usr/sbin/sshd -D -e"),
 		testcontainers.WithExposedPorts("22/tcp"),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: pub, ContainerFilePath: "/root/.ssh/authorized_keys", FileMode: 0o600}),
 		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
@@ -103,25 +104,43 @@ func TestProbeAgainstRealSSHD(t *testing.T) {
 	l.Kube = nil
 	write(t, l.Root, "k8s/cluster.env", "K3S_VERSION=v1.2.3+k3s1\nK3S_SERVER=server.invalid\nCLUSTER_VIP=192.0.2.200\n")
 
-	checks, err := l.checkNode("root@127.0.0.1", true, m.opts)
+	out, err := probe("root@127.0.0.1", "server.invalid", m.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]Result{
-		"ssh": OK, "sudo": OK, "os": Fail, "arch": OK, "hostname": OK, "k3s": OK, "curl": Fail, "media /data": Warn,
+	f, err := parseFacts(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"kernel": "Linux", "uid": "0", "systemd": "no", "sudo": "missing", "curl": "no", "data": "none", "k3s_units": "",
 	} {
+		if f[key] != want {
+			t.Errorf("%s = %q, want %q", key, f[key], want)
+		}
+	}
+	for _, key := range []string{"swap_lines", "disk_free_kb"} {
+		if _, err := strconv.Atoi(f[key]); err != nil {
+			t.Errorf("%s = %q, want a number", key, f[key])
+		}
+	}
+	if f["cgroup_v2"] != "yes" && f["cgroup_v2"] != "no" {
+		t.Errorf("cgroup_v2 = %q", f["cgroup_v2"])
+	}
+	if !slices.ContainsFunc(parseAddrs(f["addrs"]), func(netip.Prefix) bool { return true }) {
+		t.Errorf("addrs = %q, want an IPv4 prefix", f["addrs"])
+	}
+
+	checks := machineChecks(f, nodeInput{Server: "server.invalid", Version: "v1.2.3+k3s1", VIP: netip.MustParseAddr("192.0.2.200"), Media: true})
+	for name, want := range map[string]Result{"sudo": Fail, "os": Fail, "curl": Fail, "k3s": OK, "media /data": Warn} {
 		if got := byName(checks, name); got.Result != want {
 			t.Errorf("%s = %s %q, want %s", name, got.Result, got.Detail, want)
 		}
 	}
-	if d := byName(checks, "os").Detail; !strings.Contains(d, "systemd") {
-		t.Errorf("os detail = %q", d)
-	}
-	if d := byName(checks, "distro").Detail; !strings.Contains(d, "Debian GNU/Linux 13") {
-		t.Errorf("distro detail = %q", d)
-	}
-	if n := CountFailed(checks); n < 2 {
-		t.Errorf("failed = %d, want the missing systemd and curl", n)
+	for _, c := range checks {
+		if strings.Contains(c.Detail, "could not tell") && c.Name != "control plane" && c.Name != "time sync" {
+			t.Errorf("%s: %s", c.Name, c.Detail)
+		}
 	}
 
 	other := sshKey(t, t.TempDir(), "other")

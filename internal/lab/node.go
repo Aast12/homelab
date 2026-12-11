@@ -53,7 +53,7 @@ func checkNodeInput(target string, env *Env) error {
 	if target == "" || strings.HasPrefix(target, "-") {
 		return fmt.Errorf("ssh target %q must not be empty or start with -", target)
 	}
-	if server := env.Get("K3S_SERVER"); !hostName.MatchString(server) {
+	if server := env.Get("K3S_SERVER"); !hostName.MatchString(server) || strings.HasPrefix(server, "-") {
 		return fmt.Errorf("K3S_SERVER %q is not a host name or address", server)
 	}
 	return nil
