@@ -64,12 +64,24 @@ Add `--media` to any machine that holds the media library at `/data`.
 
 ```bash
 cp k8s/cluster.env.example k8s/cluster.env && $EDITOR k8s/cluster.env
+lab node check [--media] <user@control-plane-node>
 lab node add server [--media] <user@control-plane-node>
 export KUBECONFIG=$PWD/k8s/kubeconfig
+lab node check [--media] <user@worker-node>         # before each worker
 lab node add agent [--media] <user@worker-node>     # once per worker
 ```
 
-A new media node needs the same library at `/data`, from a shared disk or a NAS.
+`lab node check` logs in with your key, reads what the machine has (it changes nothing), and tells what
+it still needs before `lab node add`: each line is `ok`, `warn` or `FAIL`, with what to do. It exits 1
+when anything stops k3s from working. A new machine needs:
+
+- Linux with systemd, and `curl`
+- key login over ssh for your user, and `sudo` (passwordless, or `node add` asks for the password)
+- cgroup v2 with the memory controller (on a Raspberry Pi, `cgroup_memory=1 cgroup_enable=memory` in `cmdline.txt`)
+- a synchronised clock, swap off, and 20 GB free
+- a stable address: the check verifies the machine is not holding `CLUSTER_VIP` (the floating address) and has an address inside that network; keep that address fixed
+- a host name no other node uses
+- for `--media`, `/data` mounted from the shared disk or NAS
 
 ## 3. Deploy
 

@@ -395,6 +395,30 @@ func (k *Kube) NodeExists(name string) (bool, error) {
 	return err == nil, err
 }
 
+// ClusterNode is a node of the cluster with the CPU architecture it reports.
+type ClusterNode struct {
+	Name, Arch string
+}
+
+// ClusterNodes lists the nodes of the cluster.
+func (k *Kube) ClusterNodes() ([]ClusterNode, error) {
+	cs, err := k.clientset()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := withTimeout()
+	defer cancel()
+	list, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	nodes := []ClusterNode{}
+	for _, n := range list.Items {
+		nodes = append(nodes, ClusterNode{n.Name, n.Status.NodeInfo.Architecture})
+	}
+	return nodes, nil
+}
+
 // LabelNode sets a label on a node, replacing any value.
 func (k *Kube) LabelNode(name, label, value string) error {
 	cs, err := k.clientset()

@@ -93,6 +93,33 @@ func newRoot() *cobra.Command {
 	add.Flags().BoolVar(&media, "media", false, "mark the node as one that holds the media library at /data")
 	node.AddCommand(add)
 
+	checkMedia := false
+	check := &cobra.Command{
+		Use:   "check <ssh-target>",
+		Short: "Tell what a new machine still needs before node add",
+		Long: "Log in to the machine over SSH with your key and read what k3s needs: sudo, systemd,\n" +
+			"curl, cgroup memory, a free address, time sync and more. Changes nothing on the\n" +
+			"machine. Exits 1 when something stops node add or k3s from working.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			l, err := newLab()
+			if err != nil {
+				return err
+			}
+			checks, err := l.CheckNode(args[0], checkMedia)
+			if err != nil {
+				return err
+			}
+			lab.PrintChecks(os.Stdout, checks)
+			if n := lab.CountFailed(checks); n > 0 {
+				return fmt.Errorf("checks failed: %d", n)
+			}
+			return nil
+		},
+	}
+	check.Flags().BoolVar(&checkMedia, "media", false, "also check /data, for a node that holds the media library")
+	node.AddCommand(check)
+
 	strict := false
 	apply := &cobra.Command{
 		Use:   "apply [app ...]",

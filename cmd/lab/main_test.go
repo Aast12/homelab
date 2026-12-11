@@ -57,6 +57,7 @@ func repoWithSSH(t *testing.T, sshScript string) (dir string, env []string) {
 func TestExitCodes(t *testing.T) {
 	notARepo := t.TempDir()
 	repo, env := repoWithSSH(t, "exit 7\n")
+	noLogin, noLoginEnv := repoWithSSH(t, "echo 'box: Permission denied (publickey).' >&2\nexit 255\n")
 	cases := []struct {
 		name string
 		dir  string
@@ -77,6 +78,7 @@ func TestExitCodes(t *testing.T) {
 		{"doctor outside the repository", notARepo, nil, []string{"doctor"}, 1, "FAIL  repo"},
 		{"doctor with an unreachable cluster", repo, append([]string{"KUBECONFIG=" + filepath.Join(repo, "none")}, env...), []string{"doctor"}, 1, "FAIL  kubeconfig"},
 		{"status outside the repository", notARepo, nil, []string{"status"}, 1, "not inside the homelab repository"},
+		{"node check reports a refused login", noLogin, noLoginEnv, []string{"node", "check", "me@box"}, 1, "FAIL  ssh"},
 		{"ssh exit status passes through", repo, env, []string{"node", "add", "agent", "host"}, 7, ""},
 	}
 	for _, c := range cases {
