@@ -1,6 +1,6 @@
-# Requests, downloads and the library in one app, beside the arr apps and
-# Jellyseerr while they run. The owner and API key are made at start from the
-# arr Secret; the holyarrs-setup Job then connects it to the other services.
+# Requests, downloads and the library in one app. The owner and API key are
+# made at start from the arr Secret; the holyarrs-setup Job then connects it to
+# the other services.
 # Reads and writes the media library at /data (see k8s/infra/media-library).
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -116,8 +116,8 @@ spec:
                 port:
                   name: http
 ---
-# Runs on every `lab apply arr`: library folders, downloaders, Prowlarr and
-# Jellyfin (setup/holyarrs.py).
+# Runs on every `lab apply arr`: Jellyfin, Prowlarr, qBittorrent, NZBGet and
+# HolyArrs's own settings (setup/holyarrs.py).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -149,6 +149,20 @@ spec:
               valueFrom: { secretKeyRef: { name: arr, key: PROWLARR_API_KEY } }
             - name: HOLYARRS_API_KEY
               valueFrom: { secretKeyRef: { name: arr, key: HOLYARRS_API_KEY } }
+            - name: USENET_HOST
+              valueFrom: { secretKeyRef: { name: arr, key: USENET_HOST, optional: true } }
+            - name: USENET_NAME
+              valueFrom: { secretKeyRef: { name: arr, key: USENET_NAME, optional: true } }
+            - name: USENET_PORT
+              valueFrom: { secretKeyRef: { name: arr, key: USENET_PORT, optional: true } }
+            - name: USENET_SSL
+              valueFrom: { secretKeyRef: { name: arr, key: USENET_SSL, optional: true } }
+            - name: USENET_USER
+              valueFrom: { secretKeyRef: { name: arr, key: USENET_USER, optional: true } }
+            - name: USENET_PASSWORD
+              valueFrom: { secretKeyRef: { name: arr, key: USENET_PASSWORD, optional: true } }
+            - name: USENET_CONNECTIONS
+              valueFrom: { secretKeyRef: { name: arr, key: USENET_CONNECTIONS, optional: true } }
             - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
           resources:
             requests: { cpu: 10m, memory: 32Mi }

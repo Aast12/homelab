@@ -15,9 +15,9 @@ node, so DNS never changes when an app is added.
 |---|---|---|
 | Home Assistant, Glance, Blocky, Traefik | Pi | `core/` |
 | Jellyfin, Audiobookshelf | cluster, `media` | `k8s/apps/jellyfin`, `k8s/apps/audiobookshelf` |
-| HolyArrs, Jellyseerr, Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, FlareSolverr, qBittorrent and NZBGet behind a VPN | cluster, `media` | `k8s/apps/arr` |
+| HolyArrs, Prowlarr, FlareSolverr, qBittorrent and NZBGet behind a VPN | cluster, `media` | `k8s/apps/arr` |
 | Sure (personal finance, [custom image](images/sure)), with a nightly database dump | cluster, `finance` | `k8s/apps/sure` |
-| Windmill (scripts and jobs: file imports into Sure, media setup) | cluster, `windmill` | `k8s/apps/windmill`, [`windmill/`](windmill) |
+| Windmill (scripts and jobs: file imports into Sure) | cluster, `windmill` | `k8s/apps/windmill`, [`windmill/`](windmill) |
 | LiteLLM (model gateway) | cluster, `litellm` | `k8s/apps/litellm` |
 | Infisical (secrets) | cluster, `infisical` | `k8s/apps/infisical` |
 | Nod (assistant, host-native Docker on one node) | cluster node | `host/nod`, `k8s/apps/nod` |
@@ -256,60 +256,43 @@ when they restart. A project slug or environment other than `homelab`/`prod` goe
 
 ### Media apps
 
+HolyArrs (requests, searching, downloads and the library), Prowlarr (indexers), FlareSolverr,
+qBittorrent and NZBGet behind the VPN, Jellyfin and Audiobookshelf. Sign in with `ADMIN_USER` and
+`ADMIN_PASSWORD` everywhere; HolyArrs is at `https://arrs.lab.alamst.me`.
+
 1. In Proton: Downloads → WireGuard configuration, GNU/Linux, turn on **NAT-PMP (Port
    Forwarding)**, pick a P2P server and create it. Copy the `PrivateKey` (shown once).
-2. Fill in `k8s/apps/arr/secrets.env` (one login, six API keys, the VPN key) and run
-   `lab apply jellyfin arr`.
-3. Run the [Windmill media setup](windmill/README.md#configure-the-media-apps). It connects the
-   apps to each other and is safe to re-run.
-
-Indexers (in Prowlarr) and quality profiles stay in the apps' own screens.
-
-#### HolyArrs
-
-HolyArrs runs beside Sonarr, Radarr, Lidarr, Bazarr and Jellyseerr at `https://arrs.lab.alamst.me`
-and is signed into with `ADMIN_USER` and `ADMIN_PASSWORD`. At start it makes that owner and an API key
-from `HOLYARRS_API_KEY` itself, so there is no first-run page for anyone to claim. Every
-`lab apply arr` then runs the `holyarrs-setup` Job, which adds what is missing and fixes what
-drifted, and changes nothing when all is in place:
-
-- the library folders `/data/media/movies`, `/data/media/tv` and `/data/media/music`;
-- qBittorrent and NZBGet as downloaders, signed in with `ADMIN_USER`, allowed to reach the local
-  network, with their own categories (`holyarrs-movies`, `holyarrs-tv`, `holyarrs-music`) so they do
-  not mix with the old apps' downloads;
-- Prowlarr as the search Source. Prowlarr gets three new applications named `HolyArrs ...` and sends
-  its indexers to them as well as to the old apps;
-- Jellyfin as the media server, with an API key named `HolyArrs` that the Job makes in Jellyfin.
-
-HolyArrs fetches titles, artwork and charts from the HolyArrs metadata server (holyarrs.com).
-
-Setting it up the first time:
-
-1. Add the new key to `k8s/apps/arr/secrets.env` before anything else. Until it is there,
-   `lab apply arr` skips the whole media folder, and `--strict` stops every apply:
-
-   ```bash
-   printf '\nHOLYARRS_API_KEY=%s\n' "hak_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" >> k8s/apps/arr/secrets.env
-   ```
-
-   Adding the key changes the `arr` Secret, so the first apply restarts the old apps and the
-   downloads pod once: the VPN reconnects and running downloads pause and resume. Every later
-   change to `secrets.env` does the same, as today.
-
-2. Run `lab apply arr`, then read the Job's log. It ends with `done: N changes` and fails with
-   the reason when something could not be set up:
+2. Fill in `k8s/apps/arr/secrets.env` (one login, the Prowlarr and HolyArrs keys, the VPN key; the
+   commands to make the keys are in `secrets.env.example`) and run `lab apply jellyfin arr`.
+3. Read the setup Job's log. It ends with `done: N changes` and fails with the reason when something
+   could not be set up:
 
    ```bash
    kubectl -n media logs job/holyarrs-setup
    ```
 
-   NZBGet is signed into with `ADMIN_USER` only after the [Windmill media setup](windmill/README.md#configure-the-media-apps)
-   has run once; until then the Job reports it and fails. Apply again after that run.
+Every `k8s/lab.sh apply arr` runs the `holyarrs-setup` Job (`k8s/apps/arr/setup/holyarrs.py`). It
+adds what is missing and fixes what drifted, and changes nothing when all is in place:
 
-3. Sign in at `https://arrs.lab.alamst.me`. In **Settings > Import from other apps** import Sonarr,
-   Radarr, Lidarr, Bazarr and Jellyseerr for titles, folders, profiles, naming, exclusions and
-   requests. Untick indexers and download clients: the Job owns those, and importing them would add
-   a second copy. The import only reads the old apps and changes nothing in them.
+- Jellyfin: the admin account (`ADMIN_USER`, `ADMIN_PASSWORD`) on the first run, and the libraries
+  Movies, Shows and Music at `/data/media/movies`, `/data/media/tv` and `/data/media/music`. Jellyfin
+  keeps the admin password it was first made with: to change it, change it in Jellyfin under
+  **Dashboard > Users** and in `secrets.env`.
+- Prowlarr: its login, and a FlareSolverr indexer proxy with the tag `flaresolverr` (tag an indexer
+  with it to use FlareSolverr). Applications named Sonarr, Radarr or Lidarr are removed; the ones
+  HolyArrs makes stay.
+- qBittorrent: downloads to `/data/torrents` with the categories `holyarrs-movies`, `holyarrs-tv` and
+  `holyarrs-music`, and the old `tv`, `movies` and `music` categories removed when no torrent uses them.
+- NZBGet: its own login (`ADMIN_USER`), the folders under `/data/usenet`, the same three categories,
+  and the Usenet server when the optional `USENET_*` keys are filled in.
+- HolyArrs: the library folders, qBittorrent and NZBGet as downloaders, Prowlarr as the search
+  Source, and Jellyfin as the media server with an API key named `HolyArrs` made in Jellyfin.
+
+HolyArrs makes its owner and API key from `ADMIN_USER`, `ADMIN_PASSWORD` and `HOLYARRS_API_KEY` at
+start, so there is no first-run page for anyone to claim. It fetches titles, artwork and charts from
+the HolyArrs metadata server (holyarrs.com). Subtitle languages and subtitle sites are set in
+HolyArrs under **Settings > Subtitles** and **Add a Subtitle site**. Indexers are added in Prowlarr
+and quality profiles in HolyArrs.
 
 To check it, run `lab apply arr` again: the log ends with `done: 0 changes`. In HolyArrs,
 **Settings > Library folders** shows the three folders with no warning, **Settings > Downloaders**
@@ -319,20 +302,67 @@ shows Jellyfin as working after **Test**.
 Changing the password: `ADMIN_PASSWORD` needs at least 8 characters for HolyArrs. HolyArrs keeps the
 owner password it was first started with, so changing it in `secrets.env` does not change it there.
 Change it in HolyArrs under **My account** and, in the same apply, put a newly generated
-`HOLYARRS_API_KEY` in `secrets.env` (the command above, replacing the old line). A password change
-in HolyArrs removes its API keys, and HolyArrs then refuses to start until the key file holds a new key.
-`ADMIN_PASSWORD` in `secrets.env` stays the login of qBittorrent, NZBGet, Prowlarr and Jellyfin.
+`HOLYARRS_API_KEY` in `secrets.env`:
 
-Sonarr, Radarr and Lidarr stay up only until HolyArrs's import has read them; a later change removes
-them. Until then HolyArrs and the old apps watch the same library folders and both search for missing
-titles, so the same release can be downloaded twice. After the import, in each of Sonarr, Radarr
-and Lidarr turn off RSS sync in **Settings > Indexers** (RSS Sync Interval 0) and leave the existing
-titles as they are. HolyArrs does all the searching from then on, and requests are made in HolyArrs,
-not Jellyseerr.
+```bash
+printf '\nHOLYARRS_API_KEY=%s\n' "hak_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" >> k8s/apps/arr/secrets.env
+```
 
-To remove HolyArrs's own resources, delete them as below; the old apps are not touched. Deleting
-the entries from the kustomization is not how `lab` removes things, and until the files are
-removed from `k8s/apps/arr` the next `apply arr` makes them again.
+(replace the old line instead of adding a second one). A password change in HolyArrs removes its API
+keys, and HolyArrs then refuses to start until the key file holds a new key. `ADMIN_PASSWORD` in
+`secrets.env` stays the login of qBittorrent, NZBGet, Prowlarr and Jellyfin.
+
+#### Moving from Sonarr, Radarr, Lidarr, Bazarr and Jellyseerr
+
+Do this once, after the HolyArrs import screen has read the old apps (**Settings > Import from other
+apps**, which only reads them) and you are happy with what it brought in. It deletes the old apps and
+their settings.
+
+1. Start from a checkout of the merged default branch with `k8s/apps/arr/secrets.env` in place. The
+   old keys `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY` and the subtitle
+   settings in it are no longer read; delete those lines.
+2. Apply, then read the Job's log. It removes the old applications from Prowlarr and ends with
+   `done: N changes`:
+
+   ```bash
+   lab apply arr
+   kubectl -n media logs job/holyarrs-setup
+   ```
+
+3. Delete the old apps. `lab apply` does not remove what a file no longer lists. The second
+   command deletes the old apps' settings and databases (their `*-config` claims) for good.
+
+   ```bash
+   for app in sonarr radarr lidarr bazarr jellyseerr; do
+     kubectl -n media delete deployment/$app service/$app ingress/$app
+   done
+   for app in sonarr radarr lidarr bazarr jellyseerr; do
+     kubectl -n media delete pvc/$app-config
+   done
+   ```
+
+4. Delete the media script from Windmill. Sign in to the Windmill dashboard, open the **media** folder
+   under **Homelab**, delete the script `configure` and the variables `settings` and `jellyfin_api_key`
+   (both under **Variables**), then delete the folder. With the API instead, the operator token goes in
+   `WM_TOKEN` and the same deletions are API calls:
+
+   ```bash
+   read -rsp 'Windmill operator token: ' WM_TOKEN; echo
+   W=https://windmill.lab.alamst.me/api/w/homelab
+   curl -fsS -X POST -H "Authorization: Bearer $WM_TOKEN" "$W/scripts/delete/p/f/media/configure"
+   for call in variables/delete/f/media/settings variables/delete/f/media/jellyfin_api_key folders/delete/media; do
+     curl -fsS -X DELETE -H "Authorization: Bearer $WM_TOKEN" "$W/$call"
+   done
+   ```
+
+5. Verify. The Job log ends with `done: 0 changes` after a second `lab apply arr`;
+   `kubectl -n media get deploy,svc,ingress,pvc` lists none of the five old apps; Prowlarr under
+   **Settings > Apps** has only the applications named `HolyArrs ...`; and HolyArrs's pages in the list
+   above all work.
+
+To remove HolyArrs's own resources, delete them as below. Deleting the entries from the kustomization
+is not how `lab` removes things, and until the files are removed from `k8s/apps/arr` the next
+`apply arr` makes them again.
 
 ```bash
 kubectl -n media delete deployment/holyarrs service/holyarrs ingress/holyarrs job/holyarrs-setup
@@ -345,7 +375,7 @@ only to start HolyArrs from nothing; this is data loss:
 kubectl -n media delete pvc/holyarrs-config
 ```
 
-Also delete the three `HolyArrs ...` applications in Prowlarr (**Settings > Apps**) and the `HolyArrs`
+Also delete the `HolyArrs ...` applications in Prowlarr (**Settings > Apps**) and the `HolyArrs`
 API key in Jellyfin (**Dashboard > API Keys**).
 
 ### Sure imports
