@@ -126,9 +126,17 @@ func (l *Lab) fetchKubeconfig(target, server string) error {
 	if ctx == nil || cfg.Clusters[ctx.Cluster] == nil || cfg.Clusters[ctx.Cluster].Server != want {
 		return mismatch
 	}
-	path := l.k8s("kubeconfig")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	tmp, err := os.CreateTemp(l.k8s(""), ".kubeconfig.*")
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), l.k8s("kubeconfig"))
 }

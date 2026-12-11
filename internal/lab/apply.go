@@ -195,7 +195,10 @@ const noTargets = "the Secrets its infisical-secret.yaml targets"
 
 func (l *Lab) missingSynced(manifest []byte) (missing []string, fatal string) {
 	rows, err := l.Kube.LiveSyncTargets(manifest)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
+		return []string{fmt.Sprintf("%s (%v)", noTargets, err)}, ""
+	}
+	if len(rows) == 0 {
 		return []string{noTargets}, ""
 	}
 	for _, r := range rows {

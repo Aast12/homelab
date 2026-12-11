@@ -380,7 +380,12 @@ type SyncedTarget struct {
 // (as namespace/name).
 func (k *Kube) LiveSyncTargets(manifest []byte) ([]SyncedTarget, error) {
 	k.forgetResourceTypes()
+	ns, _, err := k.lookup.ToRawKubeConfigLoader().Namespace()
+	if err != nil {
+		return nil, err
+	}
 	infos, err := k.lookup.NewBuilder().Unstructured().
+		NamespaceParam(ns).DefaultNamespace().
 		Stream(bytes.NewReader(manifest), "manifest").
 		Flatten().Latest().Do().Infos()
 	if err != nil {

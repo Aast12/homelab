@@ -83,6 +83,9 @@ func startCluster() error {
 
 func newTestKube(t *testing.T) *Kube {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("starts a k3s container")
+	}
 	clusterOnce.Do(func() { clusterErr = startCluster() })
 	if clusterErr != nil {
 		if strings.HasPrefix(clusterErr.Error(), "docker unavailable") {

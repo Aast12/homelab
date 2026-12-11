@@ -79,7 +79,7 @@ func (l *Lab) RotateDB(app string) error {
 		return fmt.Errorf("could not change the password in %s; nothing was changed: %w", db.StatefulSet, err)
 	}
 	if err := l.Kube.ReplaceSecret(db.Namespace, app+"-db", dbSecretData(app, pw)); err != nil {
-		return fmt.Errorf("the password in %s changed but secret %s-db did not: run `lab db rotate %s` again", db.StatefulSet, app, app)
+		return fmt.Errorf("the password in %s changed but secret %s-db did not: run `lab db rotate %s` again: %w", db.StatefulSet, app, app, err)
 	}
 	for _, w := range db.Rollouts {
 		if err := l.Kube.RolloutRestart(db.Namespace, w, l.Out, l.Err); err != nil {

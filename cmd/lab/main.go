@@ -23,7 +23,7 @@ func main() {
 	}
 	var exit *exec.ExitError
 	switch {
-	case errors.As(err, &exit):
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
 		os.Exit(exit.ExitCode())
 	case !ran:
 		fmt.Fprintf(os.Stderr, "lab: %v\n\n%s", err, cmd.UsageString())
