@@ -79,7 +79,7 @@ type NodeInput struct {
 }
 
 func unknown(name, what string) Check {
-	return Check{name, Warn, "could not tell " + what + " from the machine"}
+	return Check{name, Warn, "could not tell " + what}
 }
 
 func parseAddrs(s string) []netip.Prefix {
@@ -240,7 +240,7 @@ func addressCheck(f Facts, in NodeInput) Check {
 	}
 	addrs := parseAddrs(f["addrs"])
 	if len(addrs) == 0 {
-		return unknown(name, "the machine's IPv4 addresses")
+		return Check{name, Warn, "could not read the machine's IPv4 addresses: is `ip` (iproute2) installed?"}
 	}
 	var shown []string
 	for _, p := range addrs {
