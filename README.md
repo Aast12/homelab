@@ -74,7 +74,7 @@ It creates each app's database password once and never changes it; to change one
 |---|---|
 | `k8s/infra/cert-manager/secrets.env`: a Cloudflare DNS token | the wildcard certificate |
 | `k8s/apps/infisical/secrets.env` | Infisical |
-| `k8s/infra/infisical-operator/secrets.env` and the values in Infisical ([4](#4-secrets-in-infisical)) | Sure, Windmill, LiteLLM |
+| `k8s/infra/infisical-operator/secrets.env` and the values in Infisical ([4](#4-secrets-in-infisical)) | Sure, Windmill, LiteLLM, the media apps (VPN and Usenet) |
 | `k8s/apps/arr/secrets.env` ([media apps](#media-apps)) | the media apps |
 
 ## 4. Secrets in Infisical
@@ -85,7 +85,8 @@ It creates each app's database password once and never changes it; to change one
 2. Create a project `homelab` and, in its `prod` environment, these folders and secrets
    (Secrets → Add Folder, then Add Secret). On an existing install, copy the current values into
    Infisical exactly (Sure's `SECRET_KEY_BASE`, LiteLLM's master and salt keys, the Nubank
-   `UPLOAD_TOKEN` and `SURE_API_KEY`) and never generate new ones:
+   `UPLOAD_TOKEN` and `SURE_API_KEY`, the media apps' `WIREGUARD_PRIVATE_KEY`) and never generate new
+   ones:
 
    | Folder | Secret | Value |
    |---|---|---|
@@ -95,6 +96,9 @@ It creates each app's database password once and never changes it; to change one
    | `/litellm` | provider keys, e.g. `ANTHROPIC_API_KEY` | only for models that read a key from the environment |
    | `/nubank` | `UPLOAD_TOKEN`, `SURE_API_KEY`, `NUBANK_DEBIT`, `NUBANK_CREDIT` | see [Sure imports](windmill/README.md#set-the-values) |
    | `/briq` | `BRIQ` | see [Sure imports](windmill/README.md#set-the-values) |
+   | `/arr` | `WIREGUARD_PRIVATE_KEY` | Required. The Proton VPN key for the downloads: the `PrivateKey` line of a WireGuard config made with NAT-PMP (port forwarding) on ([media apps](#media-apps)). Shown once by Proton. Never generate a second one for an install that already has one |
+   | `/arr` | `SERVER_COUNTRIES` | Optional. Only use VPN servers in these countries, e.g. `Mexico,United States` |
+   | `/arr` | `USENET_HOST`, `USENET_PORT`, `USENET_SSL`, `USENET_USER`, `USENET_PASSWORD`, `USENET_CONNECTIONS` | Optional. Your Usenet provider (paid; none are free), from its account page. Without `USENET_HOST` NZBGet gets no news server. The port defaults to `563`, `USENET_SSL` to `yes` and the connections to `8` |
 
 3. Organization → Access Control → Machine Identities → Create: name `k3s`, role `No Access`.
    On its page, Universal Auth → Add Client Secret.
@@ -104,8 +108,10 @@ It creates each app's database password once and never changes it; to change one
    `k8s/lab.sh apply`.
 
 The operator copies each folder into a Kubernetes Secret every minute; pods pick up a changed value
-when they restart. A project slug or environment other than `homelab`/`prod` goes in
-`k8s/cluster.env`.
+when they restart. Nothing restarts them for you: after changing a value in `/arr`, run
+`kubectl -n media rollout restart deploy/downloads` (the VPN reconnects) for a VPN value; the setup
+Job reads the Usenet values every time `k8s/lab.sh apply arr` runs it. A project slug or environment
+other than `homelab`/`prod` goes in `k8s/cluster.env`.
 
 ## 5. First use of each app
 
@@ -117,8 +123,11 @@ qBittorrent and NZBGet behind the VPN, Jellyfin and Audiobookshelf. Sign in with
 
 1. In Proton: Downloads → WireGuard configuration, GNU/Linux, turn on **NAT-PMP (Port
    Forwarding)**, pick a P2P server and create it. Copy the `PrivateKey` (shown once).
-2. Fill in `k8s/apps/arr/secrets.env` (one login, the Prowlarr and HolyArrs keys, the VPN key; the
-   commands to make the keys are in `secrets.env.example`) and run `k8s/lab.sh apply jellyfin arr`.
+2. In Infisical ([4](#4-secrets-in-infisical)) create the folder `/arr` and add `WIREGUARD_PRIVATE_KEY`
+   (and, if you have a Usenet provider, the `USENET_*` secrets). Fill in `k8s/apps/arr/secrets.env`
+   (one login, the Prowlarr and HolyArrs keys; the commands to make the keys are in
+   `secrets.env.example`) and run `k8s/lab.sh apply jellyfin arr`. `arr` is skipped until the
+   Infisical operator is configured and `/arr` holds the VPN key.
 3. Read the setup Job's log. It ends with `done: N changes` and fails with the reason when something
    could not be set up:
 
@@ -195,11 +204,23 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
    done
    ```
 
-3. In `k8s/apps/arr/secrets.env` delete the old keys `SONARR_API_KEY`, `RADARR_API_KEY`,
+3. If this install already has the VPN key and Usenet settings in `k8s/apps/arr/secrets.env`, move
+   them to Infisical first; they now live there, not in `secrets.env`:
+   1. In Infisical create the folder `/arr` in `prod` and copy the CURRENT values from `secrets.env`
+      into it exactly: `WIREGUARD_PRIVATE_KEY`, and `SERVER_COUNTRIES` and the `USENET_*` ones if
+      set. Never generate a new WireGuard key. `k8s/lab.sh` skips the `arr` folder until the
+      Infisical operator ([4](#4-secrets-in-infisical)) is configured.
+   2. Run `k8s/lab.sh apply arr`, then check that
+      `kubectl -n media get secret arr-external` exists and that the downloads Pod's VPN is
+      connected. The downloaders start only once the VPN is up, so the Pod being Ready is the check;
+      the VPN's own log is `kubectl -n media logs deploy/downloads -c gluetun`.
+   3. Only then delete those lines (`WIREGUARD_PRIVATE_KEY`, `SERVER_COUNTRIES`, `USENET_*`) from
+      `secrets.env`.
+4. In `k8s/apps/arr/secrets.env` delete the old keys `SONARR_API_KEY`, `RADARR_API_KEY`,
    `LIDARR_API_KEY`, `BAZARR_API_KEY` and the subtitle settings; they are not read. The apply in the
    next step changes the `arr` Secret, so it restarts Prowlarr, HolyArrs and the downloads Pod once:
    the VPN reconnects and downloads pause and resume.
-4. Apply, then read the Job's log. It removes the old applications from Prowlarr and the `homelab` API
+5. Apply, then read the Job's log. It removes the old applications from Prowlarr and the `homelab` API
    key from Jellyfin, and ends with `done: N changes`. Applying Windmill removes the old media script,
    its variables and its folder:
 
@@ -209,11 +230,11 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
    k8s/lab.sh apply windmill
    ```
 
-5. Verify. A second `k8s/lab.sh apply arr` ends the Job log with `done: 0 changes`;
+6. Verify. A second `k8s/lab.sh apply arr` ends the Job log with `done: 0 changes`;
    `kubectl -n media get deploy,svc,ingress` lists none of the five old apps; Prowlarr under
    **Settings > Apps** has only the applications named `HolyArrs ...`; and HolyArrs's pages in the list
    above all work.
-6. Last, only once HolyArrs works: delete the old apps' config claims. This deletes the old apps'
+7. Last, only once HolyArrs works: delete the old apps' config claims. This deletes the old apps'
    settings and databases for good.
 
    ```bash
