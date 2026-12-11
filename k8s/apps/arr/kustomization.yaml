@@ -3,11 +3,6 @@ kind: Kustomization
 resources:
   - flaresolverr.yaml
   - prowlarr.yaml
-  - sonarr.yaml
-  - radarr.yaml
-  - lidarr.yaml
-  - bazarr.yaml
-  - jellyseerr.yaml
   - holyarrs.yaml
   - downloads.yaml
 secretGenerator:

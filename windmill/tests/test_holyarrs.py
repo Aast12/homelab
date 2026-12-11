@@ -3,6 +3,7 @@
     cd windmill && python -m unittest discover -s tests
 """
 
+import base64
 import contextlib
 import importlib.util
 import io
@@ -11,12 +12,15 @@ import os
 import pathlib
 import threading
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 SCRIPT = pathlib.Path(__file__).parents[2] / "k8s/apps/arr/setup/holyarrs.py"
 KEY = "hak_" + "A" * 43
 PASSWORD = "pass word"
+PROWLARR_KEY = "p" * 32
+NZBGET_DEFAULT = ("nzbget", "tegbzn6789")
 
 
 class Fake:
@@ -30,6 +34,22 @@ class Fake:
         self.override = {}
         self.check_heals = True
         self.link_heals = True
+        self.wizard_done = False
+        self.jf_user = None
+        self.libraries = []
+        self.host = {"id": 1, "authenticationMethod": "none", "username": "", "apiKey": "x"}
+        self.tags, self.proxies, self.apps, self.proxy_kind = [], [], [], True
+        self.prefs = {"save_path": "/downloads", "temp_path_enabled": True, "auto_tmm_enabled": False,
+                      "torrent_changed_tmm_enabled": False, "save_path_changed_tmm_enabled": False,
+                      "category_changed_tmm_enabled": False}
+        self.categories = {"tv": {"savePath": "/data/torrents/tv"}}
+        self.torrents = []
+        self.qbit_login = ("admin", PASSWORD)
+        self.nzb_login = NZBGET_DEFAULT
+        self.nzb_conf = {"ControlUsername": "nzbget", "ControlPassword": "tegbzn6789", "DestDir": "/downloads",
+                         "InterDir": "/downloads/inter", "Category1.Name": "Movies", "Category2.Name": "Series",
+                         "Category3.Name": "Music", "Category4.Name": "Software"}
+        self.nzb_restart_fails = False
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -48,13 +68,24 @@ class Handler(BaseHTTPRequestHandler):
     def handle_any(self):
         fake = self.server.fake
         length = int(self.headers.get("Content-Length") or 0)
-        body = json.loads(self.rfile.read(length)) if length else None
+        raw = self.rfile.read(length) if length else b""
+        if "x-www-form-urlencoded" in (self.headers.get("Content-Type") or ""):
+            body = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode()).items()}
+        else:
+            body = json.loads(raw) if raw else None
         path, method = self.path.split("?")[0], self.command
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
         fake.calls.append((method, self.path, self.headers.get("X-Api-Key"), body))
         if path in fake.override:
             return self.reply(**fake.override[path])
         if path.startswith("/jellyfin/"):
-            return self.jellyfin(fake, method, path, body)
+            return self.jellyfin(fake, method, path, body, query)
+        if path.startswith("/prowlarr/"):
+            return self.prowlarr(fake, method, path[len("/prowlarr"):], body)
+        if path.startswith("/qbit/api/"):
+            return self.qbit(fake, method, path[len("/qbit"):], body, query)
+        if path == "/nzbget/jsonrpc":
+            return self.nzbget(fake, body)
         if not path.startswith("/api/v1/"):
             return self.reply(200, raw=b"ok")
         if self.headers.get("X-Api-Key") != KEY:
@@ -73,7 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("/downloaders/"):
             row = next(d for d in fake.downloaders if f"/{d['id']}" == route[len("/downloaders"):].split("/test")[0])
             if route.endswith("/test"):
-                return self.reply(200, {"ok": fake.tests_ok[row["kind"]]})
+                signed_in = fake.nzb_login == ("admin", PASSWORD) if row["kind"] == "nzbget" else True
+                return self.reply(200, {"ok": fake.tests_ok[row["kind"]] and signed_in})
             row.update(body)
             return self.reply(200, row)
         if route == "/bridges":
@@ -107,19 +139,115 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, row)
         self.reply(404, {"error": "no such route"})
 
-    def jellyfin(self, fake, method, path, body):
+    def jellyfin(self, fake, method, path, body, query):
         route = path[len("/jellyfin"):]
+        if route == "/System/Info/Public":
+            return self.reply(200, {"StartupWizardCompleted": fake.wizard_done})
+        if route.startswith("/Startup/"):
+            if fake.wizard_done:
+                return self.reply(401)
+            if route == "/Startup/User" and method == "POST":
+                fake.jf_user = body
+            if route == "/Startup/Complete":
+                fake.wizard_done = True
+            return self.reply(204 if method == "POST" else 200, {} if method == "GET" else None)
         if route == "/Users/AuthenticateByName":
-            if body != {"Username": "admin", "Pw": PASSWORD}:
+            user = fake.jf_user or {"Name": "admin", "Password": PASSWORD}
+            if not fake.wizard_done or body != {"Username": user["Name"], "Pw": user["Password"]}:
                 return self.reply(401)
             return self.reply(200, {"AccessToken": "session"})
         if "Token=" not in (self.headers.get("Authorization") or ""):
             return self.reply(401)
+        if route == "/Library/VirtualFolders" and method == "GET":
+            return self.reply(200, fake.libraries)
+        if route == "/Library/VirtualFolders" and method == "POST":
+            fake.libraries.append({"Name": query["name"], "CollectionType": query["collectionType"],
+                                   "Locations": [query["paths"]]})
+            return self.reply(204)
         if route == "/Auth/Keys" and method == "GET":
             return self.reply(200, {"Items": fake.jf_keys})
         if route == "/Auth/Keys" and method == "POST":
             fake.jf_keys.append({"AppName": "HolyArrs", "AccessToken": "jf-key"})
             return self.reply(204)
+        self.reply(404)
+
+    def prowlarr(self, fake, method, route, body):
+        if route == "/login":
+            ok = fake.host["authenticationMethod"] == "forms" and body == {"username": "admin", "password": PASSWORD}
+            return self.reply(302, headers={"Location": "/" if ok else "/login?loginFailed=true"})
+        if self.headers.get("X-Api-Key") != PROWLARR_KEY:
+            return self.reply(401)
+        if route == "/api/v1/config/host":
+            return self.reply(200, fake.host)
+        if route == "/api/v1/config/host/1" and method == "PUT":
+            fake.host.update(body)
+            return self.reply(200, fake.host)
+        if route == "/api/v1/tag":
+            if method == "POST":
+                fake.tags.append({"id": len(fake.tags) + 1, **body})
+                return self.reply(201, fake.tags[-1])
+            return self.reply(200, fake.tags)
+        if route == "/api/v1/indexerProxy/schema":
+            kinds = [{"implementation": "Http"}] + ([{"implementation": "FlareSolverr", "fields": [
+                {"name": "host", "value": "http://localhost:8191/"}, {"name": "requestTimeout", "value": 60},
+                {"name": "other", "value": "kept"}]}] if fake.proxy_kind else [])
+            return self.reply(200, kinds)
+        if route == "/api/v1/indexerProxy":
+            if method == "POST":
+                fake.proxies.append({"id": len(fake.proxies) + 1, **body})
+                return self.reply(201, fake.proxies[-1])
+            return self.reply(200, fake.proxies)
+        if route.startswith("/api/v1/indexerProxy/") and method == "PUT":
+            fake.proxies[0].update(body)
+            return self.reply(200, fake.proxies[0])
+        if route == "/api/v1/applications":
+            return self.reply(200, fake.apps)
+        if route.startswith("/api/v1/applications/") and method == "DELETE":
+            gone = int(route.rsplit("/", 1)[1])
+            fake.apps[:] = [a for a in fake.apps if a["id"] != gone]
+            return self.reply(200, {})
+        self.reply(404)
+
+    def qbit(self, fake, method, route, body, query):
+        if route == "/api/v2/auth/login":
+            if (body["username"], body["password"]) != fake.qbit_login:
+                return self.reply(200, raw=b"Fails.")
+            return self.reply(200, raw=b"Ok.", headers={"Set-Cookie": "SID=abc; HttpOnly; path=/"})
+        if "SID=abc" not in (self.headers.get("Cookie") or ""):
+            return self.reply(403)
+        if route == "/api/v2/app/preferences":
+            return self.reply(200, fake.prefs)
+        if route == "/api/v2/app/setPreferences":
+            fake.prefs.update(json.loads(body["json"]))
+            return self.reply(200, raw=b"")
+        if route == "/api/v2/torrents/categories":
+            return self.reply(200, fake.categories)
+        if route in ("/api/v2/torrents/createCategory", "/api/v2/torrents/editCategory"):
+            fake.categories[body["category"]] = {"savePath": body["savePath"]}
+            return self.reply(200, raw=b"")
+        if route == "/api/v2/torrents/removeCategories":
+            fake.categories.pop(body["categories"], None)
+            return self.reply(200, raw=b"")
+        if route == "/api/v2/torrents/info":
+            return self.reply(200, [t for t in fake.torrents if t["category"] == query["category"]])
+        self.reply(404)
+
+    def nzbget(self, fake, body):
+        cred = base64.b64decode((self.headers.get("Authorization") or "Basic ").split()[1]).decode()
+        if tuple(cred.split(":", 1)) != fake.nzb_login:
+            return self.reply(401)
+        method = body["method"]
+        if method == "version":
+            return self.reply(200, {"result": "21.1"})
+        if method == "config":
+            return self.reply(200, {"result": [{"Name": k, "Value": v} for k, v in fake.nzb_conf.items()]})
+        if method == "saveconfig":
+            fake.nzb_conf = {o["Name"]: o["Value"] for o in body["params"][0] if o["Value"] != ""}
+            return self.reply(200, {"result": True})
+        if method == "reload":
+            if not fake.nzb_restart_fails:
+                fake.nzb_login = (fake.nzb_conf["ControlUsername"], fake.nzb_conf["ControlPassword"])
+            return self.reply(200, {"result": True})
         self.reply(404)
 
     do_GET = do_POST = do_PUT = do_DELETE = handle_any
@@ -164,10 +292,11 @@ class HolyArrsSetup(unittest.TestCase):
         self.fake.reset()
 
     def run_job(self, **env):
-        values = {"ADMIN_USER": "admin", "ADMIN_PASSWORD": PASSWORD, "PROWLARR_API_KEY": "p" * 32,
+        values = {"ADMIN_USER": "admin", "ADMIN_PASSWORD": PASSWORD, "PROWLARR_API_KEY": PROWLARR_KEY,
                   "HOLYARRS_API_KEY": KEY, "HOLYARRS_URL": self.base, "PROWLARR_URL": self.base + "/prowlarr",
                   "JELLYFIN_URL": self.base + "/jellyfin", "QBITTORRENT_URL": self.base + "/qbit",
-                  "NZBGET_URL": self.base + "/nzbget", "HOLYARRS_CALLBACK_URL": "http://holyarrs",
+                  "NZBGET_URL": self.base + "/nzbget", "FLARESOLVERR_URL": self.base + "/flaresolverr",
+                  "HOLYARRS_CALLBACK_URL": "http://holyarrs",
                   "WAIT_SECONDS": "1"}
         values.update(env)
         spec = importlib.util.spec_from_file_location("holyarrs_setup", SCRIPT)
@@ -185,7 +314,7 @@ class HolyArrsSetup(unittest.TestCase):
     def test_first_run_sets_everything_and_the_second_changes_nothing(self):
         module, code, out = self.run_job()
         self.assertIsNone(code)
-        self.assertEqual(module.changed, 7, out)
+        self.assertEqual(module.changed, 19, out)
         self.assertEqual([(f["kind"], f["path"]) for f in self.fake.folders],
                          [("movie", "/data/media/movies"), ("show", "/data/media/tv"), ("music", "/data/media/music")])
         qbit, nzbget = self.fake.downloaders
@@ -195,12 +324,23 @@ class HolyArrsSetup(unittest.TestCase):
         self.assertEqual(nzbget["path_map"], [{"theirs": "/data/usenet", "ours": "/data/usenet"}])
         self.assertEqual(self.fake.bridges[0]["callback_url"], "http://holyarrs")
         self.assertEqual(self.fake.servers[0]["token"], "jf-key")
+        self.assertEqual(self.fake.jf_user, {"Name": "admin", "Password": PASSWORD})
+        self.assertEqual([(l["Name"], l["CollectionType"], l["Locations"]) for l in self.fake.libraries],
+                         [("Movies", "movies", ["/data/media/movies"]), ("Shows", "tvshows", ["/data/media/tv"]),
+                          ("Music", "music", ["/data/media/music"])])
         again, code, out = self.run_job()
         self.assertIsNone(code)
         self.assertEqual(again.changed, 0, out)
+        self.assertIn("done: 0 changes", out)
         self.assertNotIn(PASSWORD, out)
         self.assertNotIn(KEY, out)
-        self.assertEqual(len(self.fake.jf_keys), 1)
+        self.assertEqual((len(self.fake.jf_keys), len(self.fake.libraries), len(self.fake.proxies)), (1, 3, 1))
+
+    def test_first_run_signs_nzbget_in_before_holyarrs_is_given_its_login(self):
+        self.run_job()
+        writes = [(m, p) for m, p, *_ in self.fake.calls if m != "GET" and p in ("/nzbget/jsonrpc", "/api/v1/downloaders")]
+        self.assertLess(writes.index(("POST", "/nzbget/jsonrpc")), writes.index(("POST", "/api/v1/downloaders")))
+        self.assertEqual(self.fake.nzb_login, ("admin", PASSWORD))
 
     def test_drift_is_fixed_and_a_known_item_is_not_added_again(self):
         self.run_job()
@@ -314,7 +454,7 @@ class HolyArrsSetup(unittest.TestCase):
             self.fake.override["/api/v1/library-folders"] = dict(status=200, **answer)
             module, code, out = self.run_job()
             self.assertIn("[holyarrs]", code, answer)
-            self.assertEqual(module.changed, 4, out)
+            self.assertEqual((len(self.fake.downloaders), len(self.fake.bridges), len(self.fake.servers)), (2, 1, 1), out)
 
     def test_a_saved_item_without_an_id_is_reported(self):
         self.fake.override["/api/v1/bridges"] = {"status": 200, "body": {"bridges": []}}
@@ -350,6 +490,206 @@ class HolyArrsSetup(unittest.TestCase):
             self.assertIn("[holyarrs]", code, answers)
             self.assertEqual(self.fake.servers, [], answers)
             self.assertEqual(len(self.fake.downloaders), 2)
+
+    def test_jellyfin_first_run_is_not_repeated_and_only_a_missing_library_is_added(self):
+        self.fake.wizard_done = True
+        self.fake.libraries.append({"Name": "Movies", "CollectionType": "movies", "Locations": ["/data/media/movies"]})
+        module, code, out = self.run_job()
+        self.assertIsNone(code, out)
+        self.assertEqual([l["Name"] for l in self.fake.libraries], ["Movies", "Shows", "Music"])
+        self.assertFalse([c for c in self.fake.calls if c[1].startswith("/jellyfin/Startup")])
+
+    def test_a_jellyfin_admin_with_another_password_is_reported_and_the_rest_is_set(self):
+        self.fake.wizard_done = True
+        self.fake.jf_user = {"Name": "admin", "Password": "made first"}
+        module, code, out = self.run_job()
+        self.assertIn("[holyarrs] POST /Users/AuthenticateByName: HTTP 401", code)
+        self.assertIn("Dashboard > Users", code)
+        self.assertEqual(self.fake.libraries + self.fake.servers + self.fake.jf_keys, [])
+        self.assertEqual((len(self.fake.downloaders), len(self.fake.bridges), len(self.fake.proxies)), (2, 1, 1))
+
+    def test_jellyfin_answers_in_the_wrong_shape_are_reported(self):
+        for answers in ({"/jellyfin/System/Info/Public": {"status": 200, "body": [1]}},
+                        {"/jellyfin/Library/VirtualFolders": {"status": 200, "body": {"Name": "Movies"}}},
+                        {"/jellyfin/Library/VirtualFolders": {"status": 200, "body": [1]}}):
+            self.fake.reset()
+            self.fake.override.update(answers)
+            module, code, out = self.run_job()
+            self.assertIn("[holyarrs] unexpected answer", code, answers)
+            self.assertEqual(self.fake.servers, [], answers)
+
+    def test_prowlarr_gets_a_login_and_a_flaresolverr_proxy_with_its_tag(self):
+        self.run_job()
+        self.assertEqual((self.fake.host["authenticationMethod"], self.fake.host["username"],
+                          self.fake.host["password"]), ("forms", "admin", PASSWORD))
+        proxy = self.fake.proxies[0]
+        fields = {f["name"]: f["value"] for f in proxy["fields"]}
+        self.assertEqual((proxy["name"], proxy["tags"], fields["host"], fields["requestTimeout"], fields["other"]),
+                         ("FlareSolverr", [1], self.base + "/flaresolverr/", 60, "kept"))
+        self.assertEqual(self.fake.tags, [{"id": 1, "label": "flaresolverr"}])
+
+    def test_prowlarr_drift_is_fixed_without_a_second_tag_or_proxy(self):
+        self.run_job()
+        self.fake.host.update(username="someone")
+        self.fake.proxies[0]["tags"] = []
+        self.fake.proxies[0]["fields"][0]["value"] = "http://elsewhere/"
+        module, code, out = self.run_job()
+        self.assertEqual((code, module.changed), (None, 2), out)
+        self.assertEqual((len(self.fake.tags), len(self.fake.proxies)), (1, 1))
+        self.assertEqual((self.fake.host["username"], self.fake.proxies[0]["tags"]), ("admin", [1]))
+        again, code, out = self.run_job()
+        self.assertEqual(again.changed, 0, out)
+
+    def test_a_prowlarr_login_that_the_form_refuses_is_written_again(self):
+        self.run_job()
+        self.fake.host["authenticationMethod"] = "none"
+        module, code, out = self.run_job()
+        self.assertEqual((code, module.changed, self.fake.host["authenticationMethod"]), (None, 1, "forms"), out)
+
+    def test_prowlarr_applications_of_the_old_apps_go_and_the_holyarrs_ones_stay(self):
+        self.fake.apps[:] = [
+            {"id": 1, "name": "Sonarr", "implementation": "Sonarr"},
+            {"id": 2, "name": "Radarr", "implementation": "Radarr"},
+            {"id": 3, "name": "Lidarr", "implementation": "Lidarr"},
+            {"id": 4, "name": "HolyArrs Sonarr", "implementation": "Sonarr"},
+            {"id": 5, "name": "HolyArrs Radarr", "implementation": "Radarr"},
+            {"id": 6, "name": "HolyArrs Lidarr", "implementation": "Lidarr"},
+            {"id": 7, "name": "Sonarr", "implementation": "Radarr"},
+            {"id": 8, "name": "sonarr", "implementation": "Sonarr"},
+        ]
+        module, code, out = self.run_job()
+        self.assertIsNone(code, out)
+        self.assertEqual([a["id"] for a in self.fake.apps], [4, 5, 6, 7, 8])
+        again, code, out = self.run_job()
+        self.assertEqual(again.changed, 0, out)
+        self.assertEqual(len(self.fake.apps), 5)
+
+    def test_a_prowlarr_application_that_cannot_be_told_apart_is_reported_not_deleted(self):
+        self.fake.override["/prowlarr/api/v1/applications"] = {"status": 200, "body": [
+            {"name": "Sonarr", "implementation": "Sonarr"}]}
+        module, code, out = self.run_job()
+        self.assertIn("unexpected answer when saving the Prowlarr application Sonarr", code)
+        self.assertNotIn("DELETE", [c[0] for c in self.fake.calls])
+        self.fake.override["/prowlarr/api/v1/applications"] = {"status": 200, "body": {"a": 1}}
+        module, code, out = self.run_job()
+        self.assertIn("no list of applications", code)
+
+    def test_prowlarr_that_refuses_the_key_or_lacks_flaresolverr_is_reported_and_holyarrs_is_still_set(self):
+        _, code, out = self.run_job(PROWLARR_API_KEY="q" * 32)
+        self.assertIn("[prowlarr] GET /config/host: HTTP 401", code)
+        self.assertEqual(len(self.fake.downloaders), 2)
+        self.fake.reset()
+        self.fake.proxy_kind = False
+        _, code, out = self.run_job()
+        self.assertIn("[prowlarr] Prowlarr has no FlareSolverr proxy kind", code)
+        self.assertEqual(self.fake.proxies, [])
+        self.assertEqual(self.fake.host["authenticationMethod"], "forms")
+
+    def test_qbittorrent_settings_and_only_the_unused_old_category_go(self):
+        self.fake.categories.update(movies={"savePath": "/data/torrents/movies"}, music={"savePath": "/x"})
+        self.fake.torrents.append({"category": "movies"})
+        self.run_job()
+        self.assertEqual(self.fake.prefs["save_path"], "/data/torrents")
+        self.assertEqual((self.fake.prefs["temp_path_enabled"], self.fake.prefs["auto_tmm_enabled"],
+                          self.fake.prefs["category_changed_tmm_enabled"]), (False, True, True))
+        self.assertEqual(self.fake.categories, {
+            "movies": {"savePath": "/data/torrents/movies"},
+            "holyarrs-movies": {"savePath": "/data/torrents/holyarrs-movies"},
+            "holyarrs-tv": {"savePath": "/data/torrents/holyarrs-tv"},
+            "holyarrs-music": {"savePath": "/data/torrents/holyarrs-music"}})
+
+    def test_a_qbittorrent_category_with_another_path_is_edited_not_added_again(self):
+        self.run_job()
+        self.fake.categories["holyarrs-tv"]["savePath"] = "/elsewhere"
+        module, code, out = self.run_job()
+        self.assertEqual((code, module.changed, len(self.fake.categories)), (None, 1, 3), out)
+        self.assertEqual(self.fake.categories["holyarrs-tv"]["savePath"], "/data/torrents/holyarrs-tv")
+
+    def test_a_qbittorrent_that_refuses_the_login_is_reported_and_the_rest_is_set(self):
+        self.fake.qbit_login = ("admin", "other")
+        module, code, out = self.run_job()
+        self.assertIn("[qbittorrent] login refused", code)
+        self.assertEqual(self.fake.prefs["save_path"], "/downloads")
+        self.assertEqual(self.fake.nzb_login, ("admin", PASSWORD))
+        self.assertEqual(len(self.fake.servers), 1)
+        self.fake.reset()
+        self.fake.override["/qbit/api/v2/auth/login"] = {"status": 401}
+        _, code, out = self.run_job()
+        self.assertIn("downloads Pod running", code)
+
+    def test_qbittorrent_answers_in_the_wrong_shape_are_reported(self):
+        for route in ("/qbit/api/v2/app/preferences", "/qbit/api/v2/torrents/categories"):
+            self.fake.reset()
+            self.fake.override[route] = {"status": 200, "body": [1]}
+            _, code, out = self.run_job()
+            self.assertIn("[qbittorrent] unexpected answer", code, route)
+            self.assertEqual(len(self.fake.servers), 1)
+        self.fake.reset()
+        self.fake.categories["tv"] = {"savePath": "x"}
+        self.fake.override["/qbit/api/v2/torrents/info"] = {"status": 200, "body": {"a": 1}}
+        _, code, out = self.run_job()
+        self.assertIn("unexpected answer: qBittorrent's torrent list", code)
+        self.assertIn("tv", self.fake.categories)
+
+    def test_nzbget_keeps_its_login_folders_and_categories(self):
+        self.run_job()
+        conf = self.fake.nzb_conf
+        self.assertEqual((conf["ControlUsername"], conf["ControlPassword"]), ("admin", PASSWORD))
+        self.assertEqual((conf["DestDir"], conf["InterDir"]), ("/data/usenet/completed", "/data/usenet/intermediate"))
+        self.assertEqual([conf.get(f"Category{i}.Name") for i in range(1, 5)],
+                         ["holyarrs-movies", "holyarrs-tv", "holyarrs-music", None])
+        self.assertNotIn("Server1.Host", conf)
+
+    def test_nzbget_gets_the_usenet_server_from_the_optional_keys(self):
+        module, code, out = self.run_job(USENET_HOST="news.example", USENET_USER="u", USENET_PASSWORD="s3 cret",
+                                         USENET_PORT="119", USENET_SSL="no", USENET_CONNECTIONS="4")
+        conf = self.fake.nzb_conf
+        self.assertEqual((conf["Server1.Host"], conf["Server1.Name"], conf["Server1.Port"], conf["Server1.Encryption"],
+                          conf["Server1.Username"], conf["Server1.Password"], conf["Server1.Connections"],
+                          conf["Server1.Active"]), ("news.example", "news.example", "119", "no", "u", "s3 cret", "4", "yes"))
+        self.assertNotIn("s3 cret", out)
+        again, code, out = self.run_job(USENET_HOST="news.example", USENET_USER="u", USENET_PASSWORD="s3 cret",
+                                        USENET_PORT="119", USENET_SSL="no", USENET_CONNECTIONS="4")
+        self.assertEqual(again.changed, 0, out)
+        self.fake.reset()
+        self.run_job(USENET_HOST="news.example")
+        self.assertEqual((self.fake.nzb_conf["Server1.Port"], self.fake.nzb_conf["Server1.Encryption"],
+                          self.fake.nzb_conf["Server1.Connections"]), ("563", "yes", "8"))
+
+    def test_hostile_usenet_values_never_reach_the_network(self):
+        for env in ({"USENET_HOST": "news\nServer2.Host=evil"}, {"USENET_HOST": "h", "USENET_PORT": "0"},
+                    {"USENET_HOST": "h", "USENET_PORT": "65536"}, {"USENET_HOST": "h", "USENET_PORT": "56a"},
+                    {"USENET_HOST": "h", "USENET_PORT": "\u0663"}, {"USENET_HOST": "h", "USENET_PORT": " 563"},
+                    {"USENET_HOST": "h", "USENET_CONNECTIONS": "1000"}, {"USENET_HOST": "h", "USENET_SSL": "YES"},
+                    {"USENET_HOST": "h", "USENET_SSL": "true"}, {"USENET_HOST": "h", "USENET_PASSWORD": "a\rb"},
+                    {"USENET_USER": "a\nb"}):
+            self.fake.calls.clear()
+            _, code, _ = self.run_job(**env)
+            self.assertIn("USENET_", code, env)
+            self.assertEqual(self.fake.calls, [], env)
+
+    def test_nzbget_with_a_login_neither_known_is_reported_and_holyarrs_is_told(self):
+        self.fake.nzb_login = ("someone", "else")
+        module, code, out = self.run_job()
+        self.assertIn("[nzbget] login failed with ADMIN_USER and with the image's default", code)
+        self.assertIn("NZBGet refuses the ADMIN_USER sign-in", code)
+        self.assertEqual(len(self.fake.servers), 1)
+
+    def test_nzbget_that_never_comes_back_after_its_settings_is_reported(self):
+        self.fake.nzb_restart_fails = True
+        ticks = iter(range(0, 10_000, 50))
+        with patch("time.sleep"), patch("time.time", lambda: next(ticks)):
+            module, code, out = self.run_job()
+        self.assertIn("[nzbget] did not come back", code)
+
+    def test_nzbget_answers_in_the_wrong_shape_are_reported(self):
+        for answer in ({"status": 200, "raw": b"<html>"}, {"status": 200, "body": {"result": {"a": 1}}},
+                       {"status": 200, "body": {"result": [{"Value": "x"}]}}, {"status": 200, "body": [1]}):
+            self.fake.reset()
+            self.fake.override["/nzbget/jsonrpc"] = answer
+            _, code, out = self.run_job()
+            self.assertIn("[nzbget]", code, answer)
+            self.assertEqual(len(self.fake.servers), 1, answer)
 
     def test_a_service_that_never_answers_stops_the_job(self):
         with patch("time.sleep"):
