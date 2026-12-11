@@ -46,6 +46,7 @@ spec:
             - { name: PGID, value: "1000" }
             - { name: TZ, value: America/Mexico_City }
             - { name: HOLYARRS_ALLOWED_HOSTS, value: "arrs.lab.alamst.me,holyarrs" }
+            - { name: HOLYARRS_UPDATE_CHECK, value: "off" }
             - name: HOLYARRS__AUTH__INITIALUSERNAME
               valueFrom: { secretKeyRef: { name: arr, key: ADMIN_USER } }
             - name: HOLYARRS__AUTH__INITIALPASSWORD
@@ -125,11 +126,12 @@ metadata:
   labels:
     lab.alamst.me/run-on-apply: "true"
 spec:
-  backoffLimit: 6
+  backoffLimit: 2
   activeDeadlineSeconds: 1800
   template:
     spec:
       restartPolicy: OnFailure
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -138,9 +140,15 @@ spec:
         - name: setup
           image: python:3.13.17-slim
           command: [python, /setup/holyarrs.py]
-          envFrom:
-            - secretRef: { name: arr }
           env:
+            - name: ADMIN_USER
+              valueFrom: { secretKeyRef: { name: arr, key: ADMIN_USER } }
+            - name: ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: arr, key: ADMIN_PASSWORD } }
+            - name: PROWLARR_API_KEY
+              valueFrom: { secretKeyRef: { name: arr, key: PROWLARR_API_KEY } }
+            - name: HOLYARRS_API_KEY
+              valueFrom: { secretKeyRef: { name: arr, key: HOLYARRS_API_KEY } }
             - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
           resources:
             requests: { cpu: 10m, memory: 32Mi }

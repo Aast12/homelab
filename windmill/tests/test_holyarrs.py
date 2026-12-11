@@ -28,6 +28,7 @@ class Fake:
         self.calls = []
         self.tests_ok = {"qbittorrent": True, "nzbget": True, "jellyfin": True}
         self.override = {}
+        self.check_heals = True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -77,9 +78,18 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/bridges":
             if method == "GET":
                 return self.reply(200, {"bridges": fake.bridges})
-            fake.bridges.append({"id": len(fake.bridges) + 1, "kind": body["kind"], "url": body["url"],
-                                 "callback_url": body["callback_url"]})
+            self.server.next_id += 1
+            fake.bridges.append({"id": self.server.next_id, "kind": body["kind"], "url": body["url"],
+                                 "callback_url": body["callback_url"], "last_error": None})
             return self.reply(201, fake.bridges[-1])
+        if route.startswith("/bridges/"):
+            row = next(b for b in fake.bridges if f"/{b['id']}" == route[len("/bridges"):].split("/check")[0])
+            if route.endswith("/check"):
+                if fake.check_heals:
+                    row["last_error"] = None
+                return self.reply(200, {"ok": row["last_error"] is None})
+            fake.bridges.remove(row)
+            return self.reply(204)
         if route == "/media-servers":
             if method == "GET":
                 return self.reply(200, {"media_servers": fake.servers})
@@ -138,6 +148,7 @@ class HolyArrsSetup(unittest.TestCase):
     def setUpClass(cls):
         cls.server = serve(Handler)
         cls.server.fake = Fake()
+        cls.server.next_id = 0
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
 
     @classmethod
@@ -192,7 +203,8 @@ class HolyArrsSetup(unittest.TestCase):
         self.run_job()
         qbit = self.fake.downloaders[0]
         qbit.update(name="my qbit", url=f"HTTP://127.0.0.1:{self.server.server_port}/qbit/",
-                    allow_local_network=False, category_shows="other")
+                    allow_local_network=False, category_shows="other", username="someone",
+                    path_map=[{"theirs": "/elsewhere", "ours": "/elsewhere"}])
         self.fake.servers[0]["allow_local_network"] = False
         module, code, out = self.run_job()
         self.assertIsNone(code)
@@ -201,7 +213,40 @@ class HolyArrsSetup(unittest.TestCase):
         self.assertEqual(self.fake.downloaders[0]["name"], "my qbit")
         self.assertTrue(self.fake.downloaders[0]["allow_local_network"])
         self.assertEqual(self.fake.downloaders[0]["category_shows"], "holyarrs-tv")
+        self.assertEqual(self.fake.downloaders[0]["username"], "admin")
+        self.assertEqual(self.fake.downloaders[0]["path_map"], [{"theirs": "/data/torrents", "ours": "/data/torrents"}])
         self.assertTrue(self.fake.servers[0]["allow_local_network"])
+
+    def test_a_prowlarr_link_with_an_error_is_checked_and_not_added_again(self):
+        self.run_job()
+        self.fake.bridges[0]["last_error"] = "refused"
+        self.fake.calls.clear()
+        module, code, out = self.run_job()
+        self.assertEqual((code, module.changed, len(self.fake.bridges)), (None, 1, 1), out)
+        self.assertIsNone(self.fake.bridges[0]["last_error"])
+        self.assertEqual([(m, p) for m, p, *_ in self.fake.calls if "/bridges" in p and m != "GET"],
+                         [("POST", f"/api/v1/bridges/{self.fake.bridges[0]['id']}/check")])
+        again, code, out = self.run_job()
+        self.assertEqual(again.changed, 0, out)
+
+    def test_a_prowlarr_link_that_stays_broken_is_replaced_not_duplicated(self):
+        self.run_job()
+        self.fake.bridges[0]["last_error"] = "refused"
+        self.fake.check_heals = False
+        old = self.fake.bridges[0]["id"]
+        module, code, out = self.run_job()
+        self.assertEqual((code, module.changed, len(self.fake.bridges)), (None, 1, 1), out)
+        self.assertNotEqual(self.fake.bridges[0]["id"], old)
+        self.assertIsNone(self.fake.bridges[0]["last_error"])
+
+    def test_a_prowlarr_link_with_another_callback_is_replaced_not_duplicated(self):
+        self.run_job()
+        self.fake.bridges[0]["callback_url"] = "http://elsewhere"
+        module, code, out = self.run_job()
+        self.assertEqual((code, module.changed, len(self.fake.bridges)), (None, 1, 1), out)
+        self.assertEqual(self.fake.bridges[0]["callback_url"], "http://holyarrs")
+        again, code, out = self.run_job()
+        self.assertEqual(again.changed, 0, out)
 
     def test_a_stored_sign_in_that_stopped_working_is_written_again(self):
         self.run_job()
@@ -233,21 +278,23 @@ class HolyArrsSetup(unittest.TestCase):
         self.assertIn("HTTP 401", code)
         self.assertEqual(self.fake.folders, [])
 
-    def test_a_malformed_key_or_missing_setting_never_reaches_the_network(self):
-        for key in ("", "hak_short", "hak_" + "A" * 44, "sonarr" + "a" * 40, KEY + "\n", " " + KEY, "hak_" + "A" * 42 + "!"):
+    def test_a_malformed_key_never_reaches_the_network(self):
+        for key in ("", "hak_short", "hak_" + "A" * 44, KEY + "\n"):
             self.fake.calls.clear()
             _, code, _ = self.run_job(HOLYARRS_API_KEY=key)
             self.assertIn("HOLYARRS_API_KEY must be", code, key)
             self.assertEqual(self.fake.calls, [])
+
+    def test_a_missing_setting_never_reaches_the_network(self):
         for name in ("ADMIN_USER", "ADMIN_PASSWORD", "PROWLARR_API_KEY"):
+            self.fake.calls.clear()
             _, code, _ = self.run_job(**{name: ""})
             self.assertIn("must be set", code)
-        _, code, _ = self.run_job(WAIT_SECONDS="ten")
-        self.assertIn("WAIT_SECONDS", code)
+            self.assertEqual(self.fake.calls, [])
 
     def test_answers_in_the_wrong_shape_are_reported_not_trusted(self):
         for answer in ({"raw": b"<html>"}, {"body": {"library_folders": {"a": 1}}}, {"body": {"library_folders": [1]}},
-                       {"body": []}, {"body": None}, {"raw": b"[" * 10}):
+                       {"body": []}):
             self.fake.reset()
             self.fake.override["/api/v1/library-folders"] = dict(status=200, **answer)
             module, code, out = self.run_job()

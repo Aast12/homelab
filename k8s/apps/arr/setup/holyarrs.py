@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
-"""Sets up HolyArrs through its JSON API. Run by the holyarrs-setup Job on
-every `lab.sh apply arr`.
-
-Each run reads what HolyArrs has and adds or fixes only what is missing or
-differs: the library folders, the qBittorrent and NZBGet downloaders, the
-Prowlarr search link and the Jellyfin media server. A second run changes
-nothing. The owner and the API key are made by HolyArrs itself at start.
+"""Sets up HolyArrs through its JSON API: library folders, downloaders, the
+Prowlarr source and the Jellyfin media server. A second run changes nothing.
 """
 
 import json
@@ -27,6 +22,7 @@ PROWLARR = os.environ.get("PROWLARR_URL", "http://prowlarr")
 JELLYFIN = os.environ.get("JELLYFIN_URL", "http://jellyfin")
 
 MAX_BODY = 4_000_000
+WAIT = int(os.environ.get("WAIT_SECONDS", "600"))
 FOLDERS = (("movie", "/data/media/movies"), ("show", "/data/media/tv"), ("music", "/data/media/music"))
 CATEGORIES = {"category_movies": "holyarrs-movies", "category_shows": "holyarrs-tv",
               "category_music": "holyarrs-music"}
@@ -117,6 +113,9 @@ class Client:
     def put(self, path, body=None):
         return self.call("PUT", path, body)
 
+    def delete(self, path):
+        return self.call("DELETE", path)
+
 
 def rows(answer, key):
     found = answer.get(key) if isinstance(answer, dict) else None
@@ -135,24 +134,19 @@ def same_url(a, b):
     return isinstance(a, str) and a.strip().rstrip("/").lower() == b.strip().rstrip("/").lower()
 
 
-def wait_for(app, url, ready=False):
-    """Wait until the app answers HTTP (HolyArrs: until it says it is ready)."""
-    try:
-        wait = int(os.environ.get("WAIT_SECONDS", "600"))
-    except ValueError:
-        sys.exit("WAIT_SECONDS is not a whole number")
-    deadline = time.time() + wait
+def wait_for(app, url):
+    deadline = time.time() + WAIT
     while True:
         try:
             with OPENER.open(url, timeout=10):
                 return
         except urllib.error.HTTPError as err:
-            if not ready or err.code not in (502, 503, 504):
+            if err.code not in (502, 503, 504):
                 return
         except (urllib.error.URLError, OSError):
             pass
         if time.time() > deadline:
-            sys.exit(f"[{app}] not answering at {url} after {wait}s")
+            sys.exit(f"[{app}] not answering at {url} after {WAIT}s")
         log(app, "waiting to come up...")
         time.sleep(5)
 
@@ -202,15 +196,29 @@ def downloader(ha, spec):
             ha.put(f"/downloaders/{row['id']}", {**want, "name": row["name"], "secret": PASSWORD})
     note("holyarrs", label, did)
     if did and not tested(ha, f"/downloaders/{row['id']}/test"):
-        raise Failure(f"{spec['name']} refuses the ADMIN_USER sign-in: it is still on its first-start login until the Windmill media setup has run")
+        raise Failure(f"{spec['name']} refuses the ADMIN_USER sign-in")
+
+
+def bridge_ok(row):
+    return not row.get("last_error") and same_url(row.get("callback_url"), CALLBACK)
 
 
 def prowlarr(ha):
     wait_for("prowlarr", PROWLARR)
-    have = rows(ha.get("/bridges"), "bridges")
-    row = next((r for r in have if r.get("kind") == "prowlarr" and same_url(r.get("url"), PROWLARR)), None)
-    ok = row is not None and not row.get("last_error") and same_url(row.get("callback_url"), CALLBACK)
-    if not ok:
+
+    def find():
+        have = rows(ha.get("/bridges"), "bridges")
+        return next((r for r in have if r.get("kind") == "prowlarr" and same_url(r.get("url"), PROWLARR)), None)
+
+    row = find()
+    ok = row is not None and bridge_ok(row)
+    if row is not None and not ok:
+        ha.post(f"/bridges/{record(row, 'the Prowlarr link')['id']}/check")
+        row = find()
+        if row is not None and not bridge_ok(row):
+            ha.delete(f"/bridges/{record(row, 'the Prowlarr link')['id']}")
+            row = None
+    if row is None:
         record(ha.post("/bridges", {"kind": "prowlarr", "url": PROWLARR, "key": PROWLARR_KEY,
                                     "callback_url": CALLBACK}), "the Prowlarr link")
     note("holyarrs", "Prowlarr as search Source", not ok)
@@ -246,7 +254,8 @@ def media_server(ha):
         record(row, "Jellyfin")
         if same_url(row.get("url"), JELLYFIN) and row.get("allow_local_network") is True and \
                 tested(ha, f"/media-servers/{row['id']}/test"):
-            return note("holyarrs", "Jellyfin media server", False)
+            note("holyarrs", "Jellyfin media server", False)
+            return
     want = {"url": JELLYFIN, "allow_local_network": True, "token": jellyfin_key()}
     if row is None:
         record(ha.post("/media-servers", {**want, "name": "Jellyfin", "kind": "jellyfin"}), "Jellyfin")
@@ -260,7 +269,7 @@ def main():
         sys.exit("ADMIN_USER, ADMIN_PASSWORD and PROWLARR_API_KEY must be set")
     if not re.fullmatch(r"hak_[A-Za-z0-9_-]{43}", HOLYARRS_KEY):
         sys.exit("HOLYARRS_API_KEY must be 'hak_' and 43 characters of A-Z a-z 0-9 - _")
-    wait_for("holyarrs", HOLYARRS + "/readyz", ready=True)
+    wait_for("holyarrs", HOLYARRS + "/readyz")
     ha = Client(HOLYARRS + "/api/v1", {"X-Api-Key": HOLYARRS_KEY})
     step("holyarrs", library_folders, ha)
     for spec in DOWNLOADERS:
