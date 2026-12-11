@@ -8,6 +8,7 @@ resources:
   - lidarr.yaml
   - bazarr.yaml
   - jellyseerr.yaml
+  - holyarrs.yaml
   - downloads.yaml
 secretGenerator:
   - name: arr
@@ -18,3 +19,7 @@ configMapGenerator:
     namespace: media
     files:
       - setup/download_logins.py
+  - name: holyarrs-setup
+    namespace: media
+    files:
+      - setup/holyarrs.py

@@ -178,7 +178,7 @@ Do these in order, once, from a clean checkout of the merged `main` at the repos
 
 ## Configure the media apps
 
-The on-demand script sets application logins, connects downloaders and configures libraries. Run it after applying Jellyfin and the media apps, and after changing their settings. The downloader init container still sets credentials on disk before the processes start.
+The on-demand script sets application logins, connects downloaders and configures libraries. Run it after applying Jellyfin and the media apps, and after changing their settings. The downloader init container still sets credentials on disk before the processes start. HolyArrs' own setup Job runs with `lab apply arr`; it can sign in to NZBGet only after this script has run once.
 
 1. After `lab apply jellyfin arr`, sign in to the Windmill dashboard and create an operator token in your user settings. In **Homelab**, create the **media** folder and restrict access to administrators. Set the CLI credentials in Bash:
 
