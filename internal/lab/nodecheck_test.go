@@ -231,9 +231,9 @@ func probeReach(t *testing.T, nc, curl string) string {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("sh", "probe.sh", "server.invalid")
+	cmd := exec.Command("sh", "-s", "--", "server.invalid")
 	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
-	cmd.Stdin = strings.NewReader("")
+	cmd.Stdin = strings.NewReader(probeScript)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)

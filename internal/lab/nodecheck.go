@@ -17,8 +17,19 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
+//go:embed probe_common.sh
+var commonProbe string
+
 //go:embed probe.sh
-var probeScript string
+var nodeProbe string
+
+//go:embed probe_core.sh
+var coreProbe string
+
+var (
+	probeScript     = commonProbe + nodeProbe
+	coreProbeScript = commonProbe + coreProbe
+)
 
 const (
 	probeOutputLimit = 64 << 10
@@ -35,6 +46,9 @@ var (
 		"server_reach", "addrs", "ntp", "swap_lines", "cgroup_v2", "cgroup_controllers", "raspberry_pi",
 		"module_overlay", "module_br_netfilter", "curl", "disk_free_kb", "firewall_ufw",
 		"firewall_firewalld", "data", "probe",
+		"docker", "compose", "docker_state", "git", "repo", "repo_branch", "repo_commit", "env_file", "env_missing",
+		"pi_ip", "cluster_ip", "data_certs", "data_ha", "ha_storage", "dbus", "netbird", "resolved_stub",
+		"port_53", "port_80", "port_443", "port_8080",
 	}
 	k8sArch = map[string]string{"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "arm", "armv6l": "arm"}
 )
@@ -354,15 +368,19 @@ func (w *capWriter) Write(p []byte) (int, error) {
 // probe runs the probe script on target in one ssh call. sshOpts go before
 // the target.
 func probe(target, server string, sshOpts []string) ([]byte, error) {
+	return runProbe(probeScript, target, server, sshOpts)
+}
+
+func runProbe(script, target, arg string, sshOpts []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=" + sshConnectSecs}
 	args = append(args, sshOpts...)
-	args = append(args, "--", target, "sh -s -- "+shellQuote(server))
+	args = append(args, "--", target, "sh -s -- "+shellQuote(arg))
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.WaitDelay = sshWaitDelay
 	out, errOut := &capWriter{max: probeOutputLimit + 1}, &capWriter{max: 2048}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(probeScript), out, errOut
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(script), out, errOut
 	if err := cmd.Run(); err != nil {
 		return nil, errors.New(sshFailure(target, errOut.buf.String(), err))
 	}

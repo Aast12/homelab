@@ -47,11 +47,18 @@ func NodeCommand(nodeType string, media bool, env *Env) string {
 		check, prep, shellQuote(env.Get("K3S_VERSION")), shellQuote(env.Get("K3S_TOKEN")), strings.Join(args, " "), post)
 }
 
+func checkTarget(target string) error {
+	if target == "" || strings.HasPrefix(target, "-") {
+		return fmt.Errorf("ssh target %q must not be empty or start with -", target)
+	}
+	return nil
+}
+
 // checkNodeInput refuses an ssh target that ssh would read as an option and a
 // K3S_SERVER that is not a plain host name or address.
 func checkNodeInput(target string, env *Env) error {
-	if target == "" || strings.HasPrefix(target, "-") {
-		return fmt.Errorf("ssh target %q must not be empty or start with -", target)
+	if err := checkTarget(target); err != nil {
+		return err
 	}
 	if server := env.Get("K3S_SERVER"); !hostName.MatchString(server) || strings.HasPrefix(server, "-") {
 		return fmt.Errorf("K3S_SERVER %q is not a host name or address", server)

@@ -120,6 +120,50 @@ func newRoot() *cobra.Command {
 	check.Flags().BoolVar(&checkMedia, "media", false, "also check /data, for a node that holds the media library")
 	node.AddCommand(check)
 
+	core := group(&cobra.Command{Use: "core", Short: "Set up the core host (Blocky, Traefik, Glance, Home Assistant)"})
+	coreRepo := lab.DefaultCoreRepo
+	coreCheck := &cobra.Command{
+		Use:   "check <ssh-target>",
+		Short: "Tell what a machine still needs before core setup",
+		Long: "Log in to the machine over SSH with your key and read what core/setup.sh needs: sudo,\n" +
+			"Docker and Compose, the clone and its core/.env, PI_IP, free ports and more. Changes\n" +
+			"nothing on the machine. Exits 1 when something stops setup or the core services.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			l, err := newLab()
+			if err != nil {
+				return err
+			}
+			checks, err := l.CheckCore(args[0], coreRepo)
+			if err != nil {
+				return err
+			}
+			lab.PrintChecks(os.Stdout, checks)
+			if n := lab.CountFailed(checks); n > 0 {
+				return fmt.Errorf("checks failed: %d", n)
+			}
+			return nil
+		},
+	}
+	coreSetup := &cobra.Command{
+		Use:   "setup <ssh-target>",
+		Short: "Run core/setup.sh on the machine",
+		Long: "Run core/setup.sh from the clone on the machine over SSH, interactively so sudo can\n" +
+			"ask for a password, and exit with its exit status. Pulls and copies nothing.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			l, err := newLab()
+			if err != nil {
+				return err
+			}
+			return l.SetupCore(args[0], coreRepo)
+		},
+	}
+	for _, c := range []*cobra.Command{coreCheck, coreSetup} {
+		c.Flags().StringVar(&coreRepo, "repo", lab.DefaultCoreRepo, "path of the clone on the machine (relative paths start in the ssh user's home)")
+		core.AddCommand(c)
+	}
+
 	strict := false
 	apply := &cobra.Command{
 		Use:   "apply [app ...]",
@@ -202,6 +246,6 @@ func newRoot() *cobra.Command {
 		},
 	}
 
-	root.AddCommand(node, apply, db, doctor, status)
+	root.AddCommand(node, core, apply, db, doctor, status)
 	return root
 }
