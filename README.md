@@ -29,7 +29,24 @@ cluster.
 
 ## 1. Set up the Pi
 
-Give the Pi a stable address, then:
+Give the Pi a stable address, install Docker with the Compose plugin, add your user to the `docker`
+group, and clone this repository on the Pi. Install `lab` on your laptop (section 2), fill
+in `core/.env` on the Pi, then check the Pi and run the setup from the laptop:
+
+```bash
+ssh <user>@<Pi address> 'cd homelab/core && cp .env.example .env'
+ssh -t <user>@<Pi address> nano homelab/core/.env
+lab core check <user>@<Pi address>
+lab core setup <user>@<Pi address>
+```
+
+`lab core check` only reads: it lists what would stop `core/setup.sh` (missing Docker, a busy
+port, an empty value in `core/.env`, `PI_IP` not an address of the machine) and what is missing
+that is not in git (certificates, Home Assistant's database and settings). `lab core setup` runs
+`core/setup.sh` on the Pi over SSH, so `sudo` can ask for its password. Both look for the clone at
+`~/homelab`; give another path with `--repo <path on the Pi>`.
+
+On the Pi itself the same thing works without `lab`:
 
 ```bash
 cp core/.env.example core/.env && $EDITOR core/.env
@@ -44,31 +61,158 @@ Home Assistant keeps its proxy settings outside the repo: open it once at
 `http://<Pi address>:8123`, go to Settings → System → Network, turn on the reverse proxy and trust
 `172.16.0.0/12` (Docker's range for Traefik). Until then `https://ha.<domain>` answers 400.
 
+### Move the core host to a new machine
+
+This replaces the Pi (the old host) with another machine (the new host) and keeps the certificates
+and Home Assistant as they are. Nothing in `core/` is ARM-only: the images are built for amd64 and
+arm64, so an x86 machine such as a ZimaBoard works. Nothing on the old host is deleted, so the old
+host can take over again at any step. Replace each `<placeholder>` with your value; `lab` runs on
+your laptop.
+
+Blocky is the LAN's DNS server, so the house has no DNS from the moment step 5 stops the old host
+until step 9 shows the new one answering. Do steps 1 to 4 beforehand and steps 5 to 10 in one
+sitting.
+
+1. Prepare the new host: install a Linux distribution (Debian or similar), then Docker Engine with
+   the Compose plugin ([docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
+   `git`, `rsync`, `python3` and NetBird, and join it to your NetBird network. The host needs
+   internet access to `ghcr.io` and `github.com`: setup builds the images with `--pull`. Create
+   your user with `sudo`, add it to the `docker` group (`sudo usermod -aG docker $USER`, then log
+   in again) and copy your key: `ssh-copy-id <user>@<new address>`. Home Assistant's Bluetooth
+   devices need a USB Bluetooth adapter if the new machine has none.
+2. Clone the repository on the new host, in the user's home:
+
+   ```bash
+   ssh <user>@<new address> git clone <repository URL> homelab
+   ```
+
+3. Copy `core/.env` from the old host (it is not in git):
+
+   ```bash
+   scp <user>@<old address>:homelab/core/.env /tmp/core.env
+   scp /tmp/core.env <user>@<new address>:homelab/core/.env && rm /tmp/core.env
+   ```
+
+4. Check the new host while the old one still serves:
+
+   ```bash
+   lab core check <user>@<new address>
+   ```
+
+   Fix every `FAIL` now, except the ones expected until the cut-over: `PI_IP` not being an address
+   of the new host, and the `warn` lines for `data` and `ha storage`.
+5. The outage starts here. Stop the services on the old host, so the files are not written while
+   they are copied:
+
+   ```bash
+   ssh <user>@<old address> 'cd homelab/core && docker compose down'
+   ```
+
+6. Copy what git does not hold. `<DATA_DIR>` is the `DATA_DIR` of `core/.env` (default `/data`). The
+   old host needs passwordless `sudo` for this. Log in to the new host with agent forwarding
+   (`ssh -A <user>@<new address>`) and run there; `sudo tar` on both ends keeps owners and modes:
+
+   ```bash
+   sudo mkdir -p <DATA_DIR>
+   ssh <user>@<old address> 'sudo tar -C <DATA_DIR> -cpf - .' | sudo tar -C <DATA_DIR> -xpf -
+   ssh <user>@<old address> 'cd homelab/core/homeassistant && sudo tar -cpf - .storage .cloud secrets.yaml' |
+     sudo tar -C homelab/core/homeassistant -xpf -
+   ```
+
+   `<DATA_DIR>` holds the certificates (`traefik/letsencrypt`), Home Assistant's database
+   (`homeassistant`) and the cluster CA for Glance (`glance/k3s-ca.crt`). `.storage` holds Home
+   Assistant's integrations, users and dashboards, `.cloud` its cloud link and `secrets.yaml` its
+   secrets; none is in git. If the old host has none of `.cloud` or `secrets.yaml`, `tar` prints an
+   error for it and copies the rest.
+7. Decide the address Blocky answers with, right before the setup:
+   - The new host takes the old address: first take the old host off the network (power it off,
+     or move its DHCP reservation on the router away), then give the new host that address (a DHCP
+     reservation for its MAC address) and reconnect it or reboot it so it takes the address.
+     `PI_IP` in `core/.env` stays as copied. Two hosts must never hold the address at once. From
+     here on, `<new address>` means the address the new host has now: the old one.
+   - The new host keeps its own address: set it as `PI_IP` and point the router's DHCP DNS server
+     at it:
+
+     ```bash
+     ssh <user>@<new address> "sed -i 's/^PI_IP=.*/PI_IP=<new address>/' homelab/core/.env"
+     ```
+
+     (or edit the file: `ssh -t <user>@<new address> nano homelab/core/.env`).
+8. Check again, then set up, from your laptop:
+
+   ```bash
+   lab core check <user>@<new address>
+   lab core setup <user>@<new address>
+   ```
+
+   Every `FAIL` and every `warn` must be gone now; a `warn` about the certificates or Home
+   Assistant's data means step 6 left something out. Setup also republishes the public DNS records
+   to the new host's NetBird address, unless `core/.env` sets `PUBLISH_NETBIRD_DNS=false`.
+9. Verify: `dig @<PI_IP> <domain>` answers with `<PI_IP>`; `https://<domain>` shows the dashboard
+   with a valid certificate; `https://ha.<domain>` loads Home Assistant with its devices and
+   history (a 400 there means `.storage` was not copied). If the address changed, check a device
+   after it renews its DHCP lease. DNS is back for the house from here.
+10. In the NetBird dashboard, remove the old host's peer (or rename it, to keep it for the
+    rollback) and update any NetBird DNS or route entry that names the old host's tunnel address.
+11. If anything fails, start the old host again (give it its address back if the new host took it)
+    and run `core/setup.sh` there: it brings the services up and republishes the public DNS
+    records to the old host's NetBird address. Nothing on it was deleted. Retire the old host only
+    once the new one has run for a few days.
+
 ## 2. Install the cluster
+
+Install the `lab` CLI from the repository root (needs Go; the binary lands in `$(go env GOPATH)/bin`,
+which must be on your `PATH`). `lab` finds the repository from the folder you run it in, or from
+`LAB_REPO`.
+
+```bash
+go install ./cmd/lab
+lab --help
+lab doctor    # is this machine ready to run lab against the cluster?
+```
+
+`lab doctor` checks the repository, `k8s/cluster.env`, `ssh`, the kubeconfig and the cluster, and
+exits 1 if any check fails.
 
 One machine is the control-plane node (`K3S_SERVER` in `k8s/cluster.env`); the others are workers.
 Add `--media` to any machine that holds the media library at `/data`.
 
 ```bash
 cp k8s/cluster.env.example k8s/cluster.env && $EDITOR k8s/cluster.env
-k8s/lab.sh node server [--media] <user@control-plane-node>
+lab node check [--media] <user@control-plane-node>
+lab node add server [--media] <user@control-plane-node>
 export KUBECONFIG=$PWD/k8s/kubeconfig
-k8s/lab.sh node agent [--media] <user@worker-node>     # once per worker
+lab node check [--media] <user@worker-node>         # before each worker
+lab node add agent [--media] <user@worker-node>     # once per worker
 ```
 
-A new media node needs the same library at `/data`, from a shared disk or a NAS.
+`lab node check` logs in with your key, reads what the machine has (it changes nothing), and tells what
+it still needs before `lab node add`: each line is `ok`, `warn` or `FAIL`, with what to do. It exits 1
+when anything stops k3s from working. A new machine needs:
+
+- Linux with systemd, and `curl`
+- key login over ssh for your user, and `sudo` (passwordless, or `node add` asks for the password)
+- cgroup v2 with the memory controller (on a Raspberry Pi, `cgroup_memory=1 cgroup_enable=memory` in `cmdline.txt`)
+- a synchronised clock, swap off, and 20 GB free
+- a stable address: the check verifies the machine is not holding `CLUSTER_VIP` (the floating address) and has an address inside that network; keep that address fixed
+- a host name no other node uses
+- for `--media`, `/data` mounted from the shared disk or NAS
 
 ## 3. Deploy
 
 ```bash
-k8s/lab.sh apply              # everything configured; prints what it skipped and why
-k8s/lab.sh apply sure arr     # only these apps
-k8s/lab.sh apply --strict     # stop if anything is not configured
+lab apply              # everything configured; prints what it skipped and why
+lab apply sure arr     # only these apps
+lab apply --strict     # stop if anything is not configured
 ```
+
+Check the cluster with `lab status`: nodes, pods and workloads that are not healthy, certificates
+that are expired, not Ready or overdue for renewal, and what `apply` skipped. It only reads and exits 1 when
+anything has failed.
 
 `apply` creates the namespaces and infrastructure first and is safe to re-run after any change.
 It creates each app's database password once and never changes it; to change one, run
-`k8s/lab.sh rotate-db <sure|windmill|litellm>`. An app is skipped until its inputs exist:
+`lab db rotate <sure|windmill|litellm>`. An app is skipped until its inputs exist:
 
 | Input | Needed by |
 |---|---|
@@ -79,7 +223,7 @@ It creates each app's database password once and never changes it; to change one
 
 ## 4. Secrets in Infisical
 
-1. Fill in `k8s/apps/infisical/secrets.env` and run `k8s/lab.sh apply infisical`. Keep
+1. Fill in `k8s/apps/infisical/secrets.env` and run `lab apply infisical`. Keep
    `ENCRYPTION_KEY` in your password manager: without it Infisical's data can't be read. Open
    `https://infisical.lab.alamst.me` and create the first account (it becomes the administrator).
 2. Create a project `homelab` and, in its `prod` environment, these folders and secrets
@@ -101,7 +245,7 @@ It creates each app's database password once and never changes it; to change one
 4. Project → Access Control → Machine Identities → Add Machine Identity to Project: `k3s` as
    `Viewer`.
 5. Put the client ID and secret in `k8s/infra/infisical-operator/secrets.env` and run
-   `k8s/lab.sh apply`.
+   `lab apply`.
 
 The operator copies each folder into a Kubernetes Secret every minute; pods pick up a changed value
 when they restart. A project slug or environment other than `homelab`/`prod` goes in
@@ -114,7 +258,7 @@ when they restart. A project slug or environment other than `homelab`/`prod` goe
 1. In Proton: Downloads → WireGuard configuration, GNU/Linux, turn on **NAT-PMP (Port
    Forwarding)**, pick a P2P server and create it. Copy the `PrivateKey` (shown once).
 2. Fill in `k8s/apps/arr/secrets.env` (one login, six API keys, the VPN key) and run
-   `k8s/lab.sh apply jellyfin arr`.
+   `lab apply jellyfin arr`.
 3. Run the [Windmill media setup](windmill/README.md#configure-the-media-apps). It connects the
    apps to each other and is safe to re-run.
 
@@ -125,7 +269,7 @@ Indexers (in Prowlarr) and quality profiles stay in the apps' own screens.
 HolyArrs runs beside Sonarr, Radarr, Lidarr, Bazarr and Jellyseerr at `https://arrs.lab.alamst.me`
 and is signed into with `ADMIN_USER` and `ADMIN_PASSWORD`. At start it makes that owner and an API key
 from `HOLYARRS_API_KEY` itself, so there is no first-run page for anyone to claim. Every
-`k8s/lab.sh apply arr` then runs the `holyarrs-setup` Job, which adds what is missing and fixes what
+`lab apply arr` then runs the `holyarrs-setup` Job, which adds what is missing and fixes what
 drifted, and changes nothing when all is in place:
 
 - the library folders `/data/media/movies`, `/data/media/tv` and `/data/media/music`;
@@ -141,7 +285,7 @@ HolyArrs fetches titles, artwork and charts from the HolyArrs metadata server (h
 Setting it up the first time:
 
 1. Add the new key to `k8s/apps/arr/secrets.env` before anything else. Until it is there,
-   `lab.sh apply arr` skips the whole media folder, and `--strict` stops every apply:
+   `lab apply arr` skips the whole media folder, and `--strict` stops every apply:
 
    ```bash
    printf '\nHOLYARRS_API_KEY=%s\n' "hak_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" >> k8s/apps/arr/secrets.env
@@ -151,7 +295,7 @@ Setting it up the first time:
    downloads pod once: the VPN reconnects and running downloads pause and resume. Every later
    change to `secrets.env` does the same, as today.
 
-2. Run `k8s/lab.sh apply arr`, then read the Job's log. It ends with `done: N changes` and fails with
+2. Run `lab apply arr`, then read the Job's log. It ends with `done: N changes` and fails with
    the reason when something could not be set up:
 
    ```bash
@@ -166,7 +310,7 @@ Setting it up the first time:
    requests. Untick indexers and download clients: the Job owns those, and importing them would add
    a second copy. The import only reads the old apps and changes nothing in them.
 
-To check it, run `k8s/lab.sh apply arr` again: the log ends with `done: 0 changes`. In HolyArrs,
+To check it, run `lab apply arr` again: the log ends with `done: 0 changes`. In HolyArrs,
 **Settings > Library folders** shows the three folders with no warning, **Settings > Downloaders**
 shows both as Working, **Settings > Sources** has the Prowlarr link, and **Settings > Media servers**
 shows Jellyfin as working after **Test**.
@@ -186,7 +330,7 @@ titles as they are. HolyArrs does all the searching from then on, and requests a
 not Jellyseerr.
 
 To remove HolyArrs's own resources, delete them as below; the old apps are not touched. Deleting
-the entries from the kustomization is not how `lab.sh` removes things, and until the files are
+the entries from the kustomization is not how `lab` removes things, and until the files are
 removed from `k8s/apps/arr` the next `apply arr` makes them again.
 
 ```bash
@@ -205,7 +349,7 @@ API key in Jellyfin (**Dashboard > API Keys**).
 
 ### Sure imports
 
-`k8s/lab.sh apply windmill` publishes the imports and serves the address the Shortcut sends files to
+`lab apply windmill` publishes the imports and serves the address the Shortcut sends files to
 (Nubank statements, Briq.mx exports). Set the values and the Shortcut as in
 [the workspace guide](windmill/README.md#sure-imports).
 
@@ -240,6 +384,7 @@ Then `cd core && docker compose up -d --force-recreate glance` on the Pi.
 | Where | What |
 |---|---|
 | Pi, `$DATA_DIR` | Certificates, Home Assistant's database |
+| Pi, `core/homeassistant/.storage` and `secrets.yaml` (git-ignored) | Home Assistant's integrations, users, dashboards and secrets |
 | Media nodes, `/data` | The library (`/data/media`) and downloads (`/data/torrents`, `/data/usenet`) |
 | Cluster volumes (`kubectl get pv`; on the node under `/var/lib/rancher/k3s/storage`) | Each app's settings and databases, Sure's uploaded files, and Sure's nightly database dumps (on a different node from its database, 14 days) |
 | Infisical | App keys; Infisical's own `ENCRYPTION_KEY` is in your password manager |

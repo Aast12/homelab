@@ -116,7 +116,7 @@ spec:
                 port:
                   name: http
 ---
-# Runs on every `lab.sh apply arr`: library folders, downloaders, Prowlarr and
+# Runs on every `lab apply arr`: library folders, downloaders, Prowlarr and
 # Jellyfin (setup/holyarrs.py).
 apiVersion: batch/v1
 kind: Job
