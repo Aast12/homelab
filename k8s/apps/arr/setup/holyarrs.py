@@ -535,7 +535,7 @@ def nzbget(usenet):
                 time.sleep(3)
     note("nzbget", "login, folders, categories" + (" and Usenet server" if usenet else ""), bool(diff))
     if not usenet:
-        log("nzbget", "no USENET_HOST in secrets.env: no news server set")
+        log("nzbget", "no USENET_HOST in Infisical /usenet: no news server set")
 
 
 def main():
