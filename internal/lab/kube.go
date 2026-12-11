@@ -45,15 +45,16 @@ var (
 // KUBECONFIG and the default kubeconfig choose it.
 type Kube struct {
 	flags *genericclioptions.ConfigFlags
-	// watch makes requests without a timeout.
+	// watch and call make requests without a timeout.
 	watch cmdutil.Factory
-	// call makes requests that time out after callTimeout.
-	call cmdutil.Factory
+	call  cmdutil.Factory
+	// lookup makes requests that time out after callTimeout.
+	lookup cmdutil.Factory
 }
 
 // NewKube returns a client for the cluster the kubeconfig flags select.
 func NewKube(flags *genericclioptions.ConfigFlags) *Kube {
-	return &Kube{flags: flags, watch: cmdutil.NewFactory(flags), call: factoryFor(flags, "", true, callTimeout)}
+	return &Kube{flags: flags, watch: cmdutil.NewFactory(flags), call: factoryFor(flags, "", true, 0), lookup: factoryFor(flags, "", true, callTimeout)}
 }
 
 // factoryFor returns a factory for the cluster and kubeconfig of src, scoped
@@ -76,7 +77,8 @@ func (k *Kube) inNamespace(ns string) cmdutil.Factory {
 }
 
 func (k *Kube) forgetResourceTypes() {
-	k.call = factoryFor(k.flags, "", false, callTimeout)
+	k.call = factoryFor(k.flags, "", false, 0)
+	k.lookup = factoryFor(k.flags, "", false, callTimeout)
 }
 
 func (k *Kube) clientset() (kubernetes.Interface, error) {
@@ -377,7 +379,8 @@ type SyncedTarget struct {
 // `kubectl get -f -`, and returns each one's required keys and target Secrets
 // (as namespace/name).
 func (k *Kube) LiveSyncTargets(manifest []byte) ([]SyncedTarget, error) {
-	infos, err := k.call.NewBuilder().Unstructured().
+	k.forgetResourceTypes()
+	infos, err := k.lookup.NewBuilder().Unstructured().
 		Stream(bytes.NewReader(manifest), "manifest").
 		Flatten().Latest().Do().Infos()
 	if err != nil {
