@@ -408,18 +408,31 @@ func TestRotateDB(t *testing.T) {
 	}
 }
 
+func sectionChecks(t *testing.T, sections []Section, title string) []Check {
+	t.Helper()
+	for _, s := range sections {
+		if s.Title == title {
+			return s.Checks
+		}
+	}
+	t.Fatalf("no section %q in %+v", title, sections)
+	return nil
+}
+
 func TestStatusAndDoctorAgainstRealCluster(t *testing.T) {
 	l, _, _ := newClusterLab(t)
-	cs, dc, err := l.Kube.readClients()
+	cs, err := l.Kube.lookup.KubernetesClientSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc, err := l.Kube.lookup.DynamicClient()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	ensureNamespace(t, l.Kube, "status-it")
 
-	if sections, err := l.Status(); err != nil {
-		t.Fatal(err)
-	} else if got := byName(sections[3].Checks, "certificates"); got.Result != OK || !strings.Contains(got.Detail, "skipped") {
+	if got := byName(sectionChecks(t, l.Status(), "certificates"), "certificates"); got.Result != Warn || !strings.Contains(got.Detail, "not installed") {
 		t.Fatalf("certificates without cert-manager = %+v", got)
 	}
 
@@ -465,11 +478,11 @@ func TestStatusAndDoctorAgainstRealCluster(t *testing.T) {
 	deadline = time.Now().Add(3 * time.Minute)
 	var sections []Section
 	for {
-		sections, err = l.Status()
-		if err != nil {
-			t.Fatal(err)
+		sections = l.Status()
+		var all []Check
+		for _, s := range sections {
+			all = append(all, s.Checks...)
 		}
-		all := append(append(append([]Check{}, sections[1].Checks...), sections[2].Checks...), sections[3].Checks...)
 		done := true
 		for name, detail := range want {
 			if got := byName(all, name); got.Result != Fail || !strings.Contains(got.Detail, detail) {
@@ -484,10 +497,7 @@ func TestStatusAndDoctorAgainstRealCluster(t *testing.T) {
 		}
 		time.Sleep(3 * time.Second)
 	}
-	if StatusFailed(sections) < 3 {
-		t.Fatalf("StatusFailed = %d, want at least 3", StatusFailed(sections))
-	}
-	for _, c := range sections[0].Checks {
+	for _, c := range sectionChecks(t, sections, "nodes") {
 		if c.Result == Fail {
 			t.Fatalf("the node failed: %+v", c)
 		}

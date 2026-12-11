@@ -1,7 +1,10 @@
 package lab
 
 import (
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +34,7 @@ func TestMissingEnvKeysNamesEmptyAndAbsentKeys(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "k8s/cluster.env.example", "# A=1\nK3S_VERSION=v1\nK3S_SERVER=\nK3S_TOKEN=\nCLUSTER_VIP=\nINFISICAL_ENV=prod\n")
 	env := mustParse(t, "K3S_VERSION=v2\nK3S_SERVER=\nCLUSTER_VIP=x\n")
-	got, err := MissingEnvKeys(root, env)
+	got, err := missingEnvKeys(root, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,13 +59,15 @@ func TestDoctorEnvChecks(t *testing.T) {
 		detail    string
 	}{
 		{"no file", "", Fail, "no k8s/cluster.env"},
-		{"empty key", "K3S_SERVER=s\nK3S_TOKEN=\n", Fail, "K3S_TOKEN"},
-		{"complete", "K3S_SERVER=s\nK3S_TOKEN=secret-value\n", OK, ""},
+		{"empty node add key", "K3S_VERSION=v\nCLUSTER_VIP=v\nK3S_SERVER=s\nK3S_TOKEN=\n", Warn, "lab node add needs it"},
+		{"empty vip", "K3S_VERSION=v\nCLUSTER_VIP=\nK3S_SERVER=s\nK3S_TOKEN=t\n", Fail, "CLUSTER_VIP"},
+		{"empty k3s version", "K3S_VERSION=\nCLUSTER_VIP=v\nK3S_SERVER=s\nK3S_TOKEN=t\n", Fail, "K3S_VERSION"},
+		{"complete", "K3S_VERSION=v\nCLUSTER_VIP=v\nK3S_SERVER=s\nK3S_TOKEN=secret-value\n", OK, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
-			write(t, root, "k8s/cluster.env.example", "K3S_SERVER=\nK3S_TOKEN=\n")
+			write(t, root, "k8s/cluster.env.example", "K3S_VERSION=\nCLUSTER_VIP=\nK3S_SERVER=\nK3S_TOKEN=\n")
 			if c.env != "" {
 				write(t, root, "k8s/cluster.env", c.env)
 			}
@@ -75,20 +80,38 @@ func TestDoctorEnvChecks(t *testing.T) {
 	}
 }
 
-func TestDoctorSSHOnPath(t *testing.T) {
+func TestDoctorWarnsWithoutSSH(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "k8s/cluster.env.example", "")
 	t.Setenv("PATH", t.TempDir())
-	if got := byName(Doctor(root, kubeFor(filepath.Join(root, "none"))), "ssh"); got.Result != Fail {
-		t.Fatalf("ssh = %+v, want FAIL without ssh on PATH", got)
+	if got := byName(Doctor(root, kubeFor(filepath.Join(root, "none"))), "ssh"); got.Result != Warn || !strings.Contains(got.Detail, "lab node add needs it") {
+		t.Fatalf("ssh = %+v, want warn without ssh on PATH", got)
 	}
-	bin := t.TempDir()
-	write(t, bin, "ssh", "#!/bin/sh\n")
-	os.Chmod(filepath.Join(bin, "ssh"), 0o755)
-	t.Setenv("PATH", bin)
-	if got := byName(Doctor(root, kubeFor(filepath.Join(root, "none"))), "ssh"); got.Result != OK {
-		t.Fatalf("ssh = %+v, want ok", got)
+}
+
+func TestDoctorChecksTheVIPWhetherOrNotTheAPIAnswers(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "k8s/cluster.env.example", "CLUSTER_VIP=\n")
+	kube := kubeFor(filepath.Join(root, "none"))
+	if _, ok := lookup(Doctor(root, kube), "cluster vip"); ok {
+		t.Fatal("a vip check ran without CLUSTER_VIP")
 	}
+	write(t, root, "k8s/cluster.env", "CLUSTER_VIP=127.0.0.1\n")
+	if got := byName(Doctor(root, kube), "api server"); got.Result == OK {
+		t.Fatal("the API must not answer in this test")
+	}
+	if _, ok := lookup(Doctor(root, kube), "cluster vip"); !ok {
+		t.Fatal("no vip check when kubeconfig is unusable")
+	}
+}
+
+func lookup(checks []Check, name string) (Check, bool) {
+	for _, c := range checks {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Check{}, false
 }
 
 func TestDoctorClusterChecks(t *testing.T) {
@@ -116,21 +139,42 @@ users: [{name: u, user: {token: t}}]
 	}
 }
 
-func TestVIPCheckWarnsWhenNothingAnswers(t *testing.T) {
+func TestVIPCheck(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	old := vipPort
-	vipPort = port
-	t.Cleanup(func() { vipPort = old })
-	if got := vipCheck("127.0.0.1"); got.Result != OK {
+	if got := vipCheck("127.0.0.1", port); got.Result != OK {
 		t.Fatalf("listening vip = %+v, want ok", got)
 	}
 	ln.Close()
-	if got := vipCheck("127.0.0.1"); got.Result != Warn {
-		t.Fatalf("closed vip = %+v, want warn", got)
+	want := "CLUSTER_VIP does not answer on " + port + " from this machine within 3s"
+	if got := vipCheck("127.0.0.1", port); got.Result != Warn || got.Detail != want {
+		t.Fatalf("closed vip = %+v, want warn %q", got, want)
+	}
+}
+
+func TestDoctorWarnsOnVersionMismatch(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"major":"1","minor":"37","gitVersion":"v1.37.2+k3s1"}`)
+	}))
+	defer api.Close()
+	root := t.TempDir()
+	write(t, root, "kubeconfig", fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: c
+clusters: [{name: c, cluster: {server: %q}}]
+contexts: [{name: c, context: {cluster: c, user: u}}]
+users: [{name: u, user: {token: t}}]
+`, api.URL))
+	l := &Lab{Root: root, Kube: kubeFor(filepath.Join(root, "kubeconfig"))}
+	got := byName(l.clusterChecks(mustParse(t, "K3S_VERSION=v1.0.0\n")), "k3s version")
+	if got.Result != Warn || !strings.Contains(got.Detail, "server runs v1.37.2+k3s1, K3S_VERSION is v1.0.0") {
+		t.Fatalf("k3s version = %+v, want warn", got)
+	}
+	if got := byName(l.clusterChecks(mustParse(t, "K3S_VERSION=v1.37.2+k3s1\n")), "k3s version"); got.Result != OK {
+		t.Fatalf("k3s version = %+v, want ok", got)
 	}
 }
 

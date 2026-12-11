@@ -46,8 +46,10 @@ func ParseEnv(data []byte) (*Env, error) {
 
 // Get returns a value from cluster.env, else from the process environment.
 func (e *Env) Get(key string) string {
-	if v, ok := e.file[key]; ok {
-		return v
+	if e != nil {
+		if v, ok := e.file[key]; ok {
+			return v
+		}
 	}
 	return os.Getenv(key)
 }

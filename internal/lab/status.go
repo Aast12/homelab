@@ -2,6 +2,7 @@ package lab
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,20 +14,34 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	kptr "k8s.io/utils/ptr"
 )
 
 const (
 	recentRestart = time.Hour
 	certExpiry    = 14 * 24 * time.Hour
+	startingGrace = 5 * time.Minute
 )
+
+var endedReasons = []string{"Evicted", "Terminated", "NodeShutdown", "Shutdown"}
 
 var certificates = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
 
 // Status reads how the cluster is right now. It only reads.
-func (l *Lab) Status() ([]Section, error) {
-	cs, dc, err := l.Kube.readClients()
+func (l *Lab) Status() []Section {
+	if _, _, err := l.Kube.Kubeconfig(); err != nil {
+		return []Section{{"cluster", []Check{failure("kubeconfig", err)}}}
+	}
+	if _, err := l.Kube.ServerVersion(); err != nil {
+		return []Section{{"cluster", []Check{failure("api server", err)}}}
+	}
+	cs, err := l.Kube.lookup.KubernetesClientSet()
 	if err != nil {
-		return nil, err
+		return []Section{{"cluster", []Check{failure("api server", err)}}}
+	}
+	dc, err := l.Kube.lookup.DynamicClient()
+	if err != nil {
+		return []Section{{"cluster", []Check{failure("api server", err)}}}
 	}
 	wantVersion := ""
 	if env, err := LoadEnv(l.Root); err == nil {
@@ -47,7 +62,7 @@ func (l *Lab) Status() ([]Section, error) {
 		{"workloads below their desired count", workloadChecks(cs)},
 		{"certificates", certificateChecks(dc, time.Now())},
 		{"local config", unconfigured},
-	}, nil
+	}
 }
 
 // StatusFailed counts the failed checks of all sections.
@@ -117,13 +132,13 @@ func podChecks(cs kubernetes.Interface, now time.Time) []Check {
 	return checks
 }
 
-// podProblem says whether a pod is unhealthy: Fail when it is not running or
-// completed or a container is not ready, Warn when a container restarted in
-// the last hour, else OK.
+// podProblem rates a pod: Fail when it is stuck or broken, Warn while it
+// starts or after a recent restart, else OK.
 func podProblem(p *corev1.Pod, now time.Time) (Result, string) {
-	if p.Status.Phase == corev1.PodSucceeded {
+	if p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded {
 		return OK, ""
 	}
+	young := now.Sub(p.CreationTimestamp.Time) < startingGrace
 	statuses := append(append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...)
 	for _, s := range statuses {
 		if w := s.State.Waiting; w != nil && w.Reason != "" && w.Reason != "PodInitializing" && w.Reason != "ContainerCreating" {
@@ -136,14 +151,24 @@ func podProblem(p *corev1.Pod, now time.Time) (Result, string) {
 	switch p.Status.Phase {
 	case corev1.PodRunning:
 	case corev1.PodPending:
+		if young {
+			return Warn, "starting: " + pendingReason(p)
+		}
 		return Fail, "Pending: " + pendingReason(p)
 	case corev1.PodFailed:
-		return Fail, "Failed: " + firstNonEmpty(p.Status.Reason, p.Status.Message, "unknown reason")
+		why := "Failed: " + firstNonEmpty(p.Status.Reason, p.Status.Message, "unknown reason")
+		if metav1.GetControllerOf(p) != nil || slices.Contains(endedReasons, p.Status.Reason) {
+			return Warn, why
+		}
+		return Fail, why
 	default:
 		return Fail, string(p.Status.Phase)
 	}
 	for _, s := range p.Status.ContainerStatuses {
 		if !s.Ready && s.State.Terminated == nil {
+			if young {
+				return Warn, "starting: " + s.Name + ": not ready"
+			}
 			return Fail, s.Name + ": not ready"
 		}
 	}
@@ -187,22 +212,14 @@ func workloadChecks(cs kubernetes.Interface) []Check {
 		return []Check{failure("deployments", err)}
 	}
 	for _, d := range deployments.Items {
-		want := int32(1)
-		if d.Spec.Replicas != nil {
-			want = *d.Spec.Replicas
-		}
-		add("deployment", d.Namespace, d.Name, d.Status.ReadyReplicas, want)
+		add("deployment", d.Namespace, d.Name, d.Status.ReadyReplicas, kptr.Deref(d.Spec.Replicas, 1))
 	}
 	statefulSets, err := cs.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return append(checks, failure("statefulsets", err))
 	}
 	for _, s := range statefulSets.Items {
-		want := int32(1)
-		if s.Spec.Replicas != nil {
-			want = *s.Spec.Replicas
-		}
-		add("statefulset", s.Namespace, s.Name, s.Status.ReadyReplicas, want)
+		add("statefulset", s.Namespace, s.Name, s.Status.ReadyReplicas, kptr.Deref(s.Spec.Replicas, 1))
 	}
 	daemonSets, err := cs.AppsV1().DaemonSets("").List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -222,7 +239,7 @@ func certificateChecks(dc dynamic.Interface, now time.Time) []Check {
 	defer cancel()
 	list, err := dc.Resource(certificates).List(ctx, metav1.ListOptions{})
 	if apierrors.IsNotFound(err) {
-		return []Check{{"certificates", OK, "skipped: cert-manager is not installed"}}
+		return []Check{{"certificates", Warn, "cert-manager is not installed"}}
 	}
 	if err != nil {
 		return []Check{failure("certificates", err)}
@@ -234,30 +251,48 @@ func certificateChecks(dc dynamic.Interface, now time.Time) []Check {
 		}
 	}
 	if len(checks) == 0 {
-		return []Check{{"certificates", OK, fmt.Sprintf("%d, all Ready and valid for more than 14 days", len(list.Items))}}
+		return []Check{{"certificates", OK, fmt.Sprintf("%d, all Ready and not due for renewal", len(list.Items))}}
 	}
 	return checks
 }
 
-// certificateProblem fails a Certificate that is not Ready or whose
-// certificate ends within 14 days.
+// certificateProblem fails a Certificate that is expired, not Ready, overdue
+// for renewal or, with no renewal time, ending within 14 days.
 func certificateProblem(c *unstructured.Unstructured, now time.Time) (Result, string) {
-	conditions, _, _ := unstructured.NestedSlice(c.Object, "status", "conditions")
-	ready, why := false, "no Ready condition yet"
-	for _, raw := range conditions {
-		if m, ok := raw.(map[string]any); ok && m["type"] == "Ready" {
-			ready = m["status"] == "True"
-			why = firstNonEmpty(fmt.Sprint(m["message"]), fmt.Sprint(m["reason"]))
-		}
-	}
-	if !ready {
-		return Fail, "not Ready: " + why
-	}
 	if s, _, _ := unstructured.NestedString(c.Object, "status", "notAfter"); s != "" {
 		end, err := time.Parse(time.RFC3339, s)
 		if err != nil {
 			return Fail, "unreadable notAfter " + s
 		}
+		if !end.After(now) {
+			return Fail, "expired " + end.Format("2006-01-02")
+		}
+	}
+	conditions, _, _ := unstructured.NestedSlice(c.Object, "status", "conditions")
+	ready, why := false, "no Ready condition yet"
+	for _, raw := range conditions {
+		if m, ok := raw.(map[string]any); ok && m["type"] == "Ready" {
+			ready = m["status"] == "True"
+			message, _ := m["message"].(string)
+			reason, _ := m["reason"].(string)
+			why = firstNonEmpty(message, reason, "no reason given")
+		}
+	}
+	if !ready {
+		return Fail, "not Ready: " + why
+	}
+	if s, _, _ := unstructured.NestedString(c.Object, "status", "renewalTime"); s != "" {
+		renew, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return Fail, "unreadable renewalTime " + s
+		}
+		if !renew.After(now) {
+			return Fail, "renewal overdue since " + renew.Format("2006-01-02")
+		}
+		return OK, ""
+	}
+	if s, _, _ := unstructured.NestedString(c.Object, "status", "notAfter"); s != "" {
+		end, _ := time.Parse(time.RFC3339, s)
 		if end.Sub(now) < certExpiry {
 			return Fail, "ends " + end.Format("2006-01-02")
 		}

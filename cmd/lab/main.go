@@ -159,17 +159,14 @@ func newRoot() *cobra.Command {
 	status := &cobra.Command{
 		Use:   "status",
 		Short: "Show how the cluster is right now",
-		Long:  "Shows the nodes, the pods and workloads that are not healthy, the certificates\nthat are not Ready or end within 14 days, and the folders apply would skip.\nOnly reads. Exits 1 when anything has failed.",
+		Long:  "Shows the nodes, the pods and workloads that are not healthy, the certificates\nthat are expired, not Ready or overdue for renewal, and the folders apply would skip.\nOnly reads. Exits 1 when anything has failed.",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			l, err := newLab()
 			if err != nil {
 				return err
 			}
-			sections, err := l.Status()
-			if err != nil {
-				return err
-			}
+			sections := l.Status()
 			lab.PrintSections(os.Stdout, sections)
 			if n := lab.StatusFailed(sections); n > 0 {
 				return fmt.Errorf("checks failed: %d", n)

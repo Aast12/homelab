@@ -57,7 +57,7 @@ lab doctor    # is this machine ready to run lab against the cluster?
 ```
 
 `lab doctor` checks the repository, `k8s/cluster.env`, `ssh`, the kubeconfig and the cluster, and
-exits 1 if any check fails. Run it again whenever something does not work.
+exits 1 if any check fails.
 
 One machine is the control-plane node (`K3S_SERVER` in `k8s/cluster.env`); the others are workers.
 Add `--media` to any machine that holds the media library at `/data`.
@@ -80,7 +80,7 @@ lab apply --strict     # stop if anything is not configured
 ```
 
 Check the cluster with `lab status`: nodes, pods and workloads that are not healthy, certificates
-that are not Ready or end within 14 days, and what `apply` skipped. It only reads and exits 1 when
+that are expired, not Ready or overdue for renewal, and what `apply` skipped. It only reads and exits 1 when
 anything has failed.
 
 `apply` creates the namespaces and infrastructure first and is safe to re-run after any change.
