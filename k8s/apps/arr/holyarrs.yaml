@@ -175,3 +175,17 @@ spec:
       volumes:
         - name: setup
           configMap: { name: holyarrs-setup }
+---
+apiVersion: secrets.infisical.com/v1beta1
+kind: InfisicalStaticSecret
+metadata:
+  name: usenet
+  namespace: media
+spec:
+  syncOptions: {refreshInterval: 60s}
+  sources:
+    - projectSlug: ${INFISICAL_PROJECT_SLUG}
+      environmentSlug: ${INFISICAL_ENV}
+      secretPath: /usenet
+  targets:
+    - {kind: Secret, name: usenet, namespace: media, creationPolicy: Orphan}
