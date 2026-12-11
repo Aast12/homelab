@@ -3,6 +3,7 @@ package lab
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,16 +41,28 @@ func MissingConfig(root, rel string) string {
 		}
 	}
 	var missing []string
-	sc := bufio.NewScanner(example)
-	for sc.Scan() {
-		if m := exampleKey.FindStringSubmatch(sc.Text()); m != nil && !set[m[1]] {
-			missing = append(missing, m[1])
+	keys, _ := exampleKeys(example)
+	for _, k := range keys {
+		if !set[k] {
+			missing = append(missing, k)
 		}
 	}
 	if len(missing) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("empty in secrets.env: %s", strings.Join(missing, " "))
+}
+
+// exampleKeys returns the uncommented KEY= names of an example file.
+func exampleKeys(r io.Reader) ([]string, error) {
+	var keys []string
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		if m := exampleKey.FindStringSubmatch(sc.Text()); m != nil {
+			keys = append(keys, m[1])
+		}
+	}
+	return keys, sc.Err()
 }
 
 func fileExists(p string) bool {

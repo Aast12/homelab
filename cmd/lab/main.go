@@ -138,6 +138,43 @@ func newRoot() *cobra.Command {
 	}
 	db.AddCommand(rotate)
 
-	root.AddCommand(node, apply, db)
+	doctor := &cobra.Command{
+		Use:   "doctor",
+		Short: "Check that this machine is ready to run lab against the cluster",
+		Args:  cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			wd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			checks := lab.Doctor(wd, lab.NewKube(flags))
+			lab.PrintChecks(os.Stdout, checks)
+			if n := lab.CountFailed(checks); n > 0 {
+				return fmt.Errorf("checks failed: %d", n)
+			}
+			return nil
+		},
+	}
+
+	status := &cobra.Command{
+		Use:   "status",
+		Short: "Show how the cluster is right now",
+		Long:  "Shows the nodes, the pods and workloads that are not healthy, the certificates\nthat are expired, not Ready or overdue for renewal, and the folders apply would skip.\nOnly reads. Exits 1 when anything has failed.",
+		Args:  cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			l, err := newLab()
+			if err != nil {
+				return err
+			}
+			sections := l.Status()
+			lab.PrintSections(os.Stdout, sections)
+			if n := lab.StatusFailed(sections); n > 0 {
+				return fmt.Errorf("checks failed: %d", n)
+			}
+			return nil
+		},
+	}
+
+	root.AddCommand(node, apply, db, doctor, status)
 	return root
 }

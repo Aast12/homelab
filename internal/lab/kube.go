@@ -31,6 +31,7 @@ import (
 const (
 	runOnApplySelector = "lab.alamst.me/run-on-apply=true"
 	callTimeout        = 30 * time.Second
+	apiTimeout         = 10 * time.Second
 )
 
 var (
@@ -83,6 +84,44 @@ func (k *Kube) forgetResourceTypes() {
 
 func (k *Kube) clientset() (kubernetes.Interface, error) {
 	return k.watch.KubernetesClientSet()
+}
+
+// Kubeconfig returns the kubeconfig files and the context in use, failing when
+// there is no usable configuration.
+func (k *Kube) Kubeconfig() (files, kubeContext string, err error) {
+	loader := k.lookup.ToRawKubeConfigLoader()
+	if _, err := loader.ClientConfig(); err != nil {
+		return "", "", err
+	}
+	raw, err := loader.RawConfig()
+	if err != nil {
+		return "", "", err
+	}
+	kubeContext = raw.CurrentContext
+	if k.flags.Context != nil && *k.flags.Context != "" {
+		kubeContext = *k.flags.Context
+	}
+	if kubeContext == "" {
+		return "", "", errors.New("no kubeconfig with a current context: set KUBECONFIG, --kubeconfig or --context")
+	}
+	files = loader.ConfigAccess().GetDefaultFilename()
+	if precedence := loader.ConfigAccess().GetLoadingPrecedence(); len(precedence) > 1 {
+		files = strings.Join(precedence, string(os.PathListSeparator))
+	}
+	return files, kubeContext, nil
+}
+
+// ServerVersion asks the API server for its version, waiting up to apiTimeout.
+func (k *Kube) ServerVersion() (string, error) {
+	info, err := factoryFor(k.flags, "", false, apiTimeout).ToDiscoveryClient()
+	if err != nil {
+		return "", err
+	}
+	v, err := info.ServerVersion()
+	if err != nil {
+		return "", err
+	}
+	return v.GitVersion, nil
 }
 
 func streams(in io.Reader, out, errOut io.Writer) genericiooptions.IOStreams {
