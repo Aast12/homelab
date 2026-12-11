@@ -255,7 +255,7 @@ It creates each app's database password once and never changes it; to change one
 The operator copies each folder into a Kubernetes Secret every minute; pods pick up a changed value
 when they restart. Nothing restarts them for you: after changing a value in `/arr`, run
 `kubectl -n media rollout restart deploy/downloads` (the VPN reconnects) for a VPN value; the setup
-Job reads the Usenet values every time `k8s/lab.sh apply arr` runs it. A project slug or environment
+Job reads the Usenet values every time `lab apply arr` runs it. A project slug or environment
 other than `homelab`/`prod` goes in `k8s/cluster.env`.
 
 ## 5. First use of each app
