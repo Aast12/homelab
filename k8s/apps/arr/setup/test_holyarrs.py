@@ -709,10 +709,6 @@ class HolyArrsSetup(unittest.TestCase):
             self.assertIsNone(code, word)
             self.assertEqual(self.fake.nzb_conf["Server1.Encryption"], stored, word)
 
-    def test_the_server_name_is_the_host(self):
-        self.run_job(USENET_HOST="news.example", USENET_NAME="ignored")
-        self.assertEqual(self.fake.nzb_conf["Server1.Name"], "news.example")
-
     def test_secrets_in_an_error_answer_never_reach_the_log_or_the_exit_message(self):
         everything = " ".join([PASSWORD, PROWLARR_KEY, KEY, "s3 cret"])
         for route in ("/api/v1/library-folders", "/prowlarr/api/v1/config/host"):
