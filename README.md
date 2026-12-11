@@ -53,7 +53,11 @@ which must be on your `PATH`). `lab` finds the repository from the folder you ru
 ```bash
 go install ./cmd/lab
 lab --help
+lab doctor    # is this machine ready to run lab against the cluster?
 ```
+
+`lab doctor` checks the repository, `k8s/cluster.env`, `ssh`, the kubeconfig and the cluster, and
+exits 1 if any check fails. Run it again whenever something does not work.
 
 One machine is the control-plane node (`K3S_SERVER` in `k8s/cluster.env`); the others are workers.
 Add `--media` to any machine that holds the media library at `/data`.
@@ -74,6 +78,10 @@ lab apply              # everything configured; prints what it skipped and why
 lab apply sure arr     # only these apps
 lab apply --strict     # stop if anything is not configured
 ```
+
+Check the cluster with `lab status`: nodes, pods and workloads that are not healthy, certificates
+that are not Ready or end within 14 days, and what `apply` skipped. It only reads and exits 1 when
+anything has failed.
 
 `apply` creates the namespaces and infrastructure first and is safe to re-run after any change.
 It creates each app's database password once and never changes it; to change one, run

@@ -3,6 +3,7 @@ package lab
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/cli-runtime/pkg/genericiooptions"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/kubectl/pkg/cmd/apply"
@@ -83,6 +85,61 @@ func (k *Kube) forgetResourceTypes() {
 
 func (k *Kube) clientset() (kubernetes.Interface, error) {
 	return k.watch.KubernetesClientSet()
+}
+
+// Kubeconfig returns the file and the context the flags and KUBECONFIG select,
+// failing when there is no usable configuration.
+func (k *Kube) Kubeconfig() (file, kubeContext string, err error) {
+	loader := k.lookup.ToRawKubeConfigLoader()
+	if _, err := loader.ClientConfig(); err != nil {
+		return "", "", err
+	}
+	raw, err := loader.RawConfig()
+	if err != nil {
+		return "", "", err
+	}
+	kubeContext = raw.CurrentContext
+	if k.flags.Context != nil && *k.flags.Context != "" {
+		kubeContext = *k.flags.Context
+	}
+	if kubeContext == "" {
+		return "", "", errors.New("no kubeconfig with a current context: set KUBECONFIG, --kubeconfig or --context")
+	}
+	return loader.ConfigAccess().GetDefaultFilename(), kubeContext, nil
+}
+
+// ServerVersion asks the API server for its version, waiting up to timeout.
+func (k *Kube) ServerVersion(timeout time.Duration) (string, error) {
+	cs, err := k.clientset()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	raw, err := cs.Discovery().RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		GitVersion string `json:"gitVersion"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return "", err
+	}
+	return info.GitVersion, nil
+}
+
+// readClients returns typed and dynamic clients that time out after callTimeout.
+func (k *Kube) readClients() (kubernetes.Interface, dynamic.Interface, error) {
+	cs, err := k.lookup.KubernetesClientSet()
+	if err != nil {
+		return nil, nil, err
+	}
+	dc, err := k.lookup.DynamicClient()
+	if err != nil {
+		return nil, nil, err
+	}
+	return cs, dc, nil
 }
 
 func streams(in io.Reader, out, errOut io.Writer) genericiooptions.IOStreams {

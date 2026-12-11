@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 )
@@ -404,5 +405,99 @@ func TestRotateDB(t *testing.T) {
 	}
 	if strings.Contains(out.String()+errOut.String(), newPW) {
 		t.Fatal("the new password was printed")
+	}
+}
+
+func TestStatusAndDoctorAgainstRealCluster(t *testing.T) {
+	l, _, _ := newClusterLab(t)
+	cs, dc, err := l.Kube.readClients()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ensureNamespace(t, l.Kube, "status-it")
+
+	if sections, err := l.Status(); err != nil {
+		t.Fatal(err)
+	} else if got := byName(sections[3].Checks, "certificates"); got.Result != OK || !strings.Contains(got.Detail, "skipped") {
+		t.Fatalf("certificates without cert-manager = %+v", got)
+	}
+
+	crash := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "crasher"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "busybox:1.37", Command: []string{"false"}}}}}
+	if _, err := cs.CoreV1().Pods("status-it").Create(ctx, crash, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	stuck := deployment("stuck", nil)
+	stuck.Spec.Template.Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"false"}}}}
+	if _, err := cs.AppsV1().Deployments("status-it").Create(ctx, stuck, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	crd := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+		"metadata": map[string]any{"name": "certificates.cert-manager.io"},
+		"spec": map[string]any{
+			"group": "cert-manager.io", "scope": "Namespaced",
+			"names": map[string]any{"plural": "certificates", "singular": "certificate", "kind": "Certificate", "listKind": "CertificateList"},
+			"versions": []any{map[string]any{"name": "v1", "served": true, "storage": true,
+				"schema": map[string]any{"openAPIV3Schema": map[string]any{"type": "object", "x-kubernetes-preserve-unknown-fields": true}}}},
+		},
+	}}
+	crds := dc.Resource(schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"})
+	if _, err := crds.Create(ctx, crd, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	soon := certificate("soon", "True", time.Now().Add(3*24*time.Hour).Format(time.RFC3339))
+	soon.SetNamespace("status-it")
+	deadline := time.Now().Add(time.Minute)
+	for {
+		_, err := dc.Resource(certificates).Namespace("status-it").Create(ctx, soon, metav1.CreateOptions{})
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("creating the Certificate: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
+
+	want := map[string]string{"status-it/crasher": "CrashLoopBackOff", "deployment/status-it/stuck": "ready 0 of 1", "status-it/soon": "ends"}
+	deadline = time.Now().Add(3 * time.Minute)
+	var sections []Section
+	for {
+		sections, err = l.Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := append(append(append([]Check{}, sections[1].Checks...), sections[2].Checks...), sections[3].Checks...)
+		done := true
+		for name, detail := range want {
+			if got := byName(all, name); got.Result != Fail || !strings.Contains(got.Detail, detail) {
+				done = false
+			}
+		}
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not all problems showed: %+v", sections)
+		}
+		time.Sleep(3 * time.Second)
+	}
+	if StatusFailed(sections) < 3 {
+		t.Fatalf("StatusFailed = %d, want at least 3", StatusFailed(sections))
+	}
+	for _, c := range sections[0].Checks {
+		if c.Result == Fail {
+			t.Fatalf("the node failed: %+v", c)
+		}
+	}
+
+	write(t, l.Root, "k8s/cluster.env", "K3S_VERSION="+strings.Replace(strings.TrimPrefix(k3sImage[strings.Index(k3sImage, ":"):], ":"), "-k3s", "+k3s", 1)+"\nCLUSTER_VIP=127.0.0.1\n")
+	checks := Doctor(l.Root, l.Kube)
+	for _, name := range []string{"kubeconfig", "api server", "k3s version"} {
+		if got := byName(checks, name); got.Result != OK {
+			t.Fatalf("%s = %+v", name, got)
+		}
 	}
 }

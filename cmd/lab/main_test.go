@@ -74,6 +74,9 @@ func TestExitCodes(t *testing.T) {
 		{"bad node type", notARepo, nil, []string{"node", "add", "middle", "host"}, 2, "node type must be server or agent"},
 		{"outside the repository", notARepo, nil, []string{"apply"}, 1, "not inside the homelab repository"},
 		{"unknown database", repo, env, []string{"db", "rotate", "nope"}, 1, `no database for "nope"`},
+		{"doctor outside the repository", notARepo, nil, []string{"doctor"}, 1, "FAIL  repo"},
+		{"doctor with an unreachable cluster", repo, append([]string{"KUBECONFIG=" + filepath.Join(repo, "none")}, env...), []string{"doctor"}, 1, "FAIL  kubeconfig"},
+		{"status outside the repository", notARepo, nil, []string{"status"}, 1, "not inside the homelab repository"},
 		{"ssh exit status passes through", repo, env, []string{"node", "add", "agent", "host"}, 7, ""},
 	}
 	for _, c := range cases {

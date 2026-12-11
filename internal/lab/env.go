@@ -13,6 +13,9 @@ import (
 
 var substKey = regexp.MustCompile(`^[A-Z0-9_]+$`)
 
+// envDefaults are the values used for keys cluster.env leaves out.
+var envDefaults = map[string]string{"INFISICAL_PROJECT_SLUG": "homelab", "INFISICAL_ENV": "prod"}
+
 // Env holds the values of k8s/cluster.env.
 type Env struct {
 	file map[string]string
@@ -69,7 +72,7 @@ func (e *Env) SubstVars() map[string]string {
 			vars[k] = e.file[k]
 		}
 	}
-	for k, def := range map[string]string{"INFISICAL_PROJECT_SLUG": "homelab", "INFISICAL_ENV": "prod"} {
+	for k, def := range envDefaults {
 		v := e.Get(k)
 		if v == "" {
 			v = def
