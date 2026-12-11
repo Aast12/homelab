@@ -26,23 +26,24 @@ PROWLARR = os.environ.get("PROWLARR_URL", "http://prowlarr")
 JELLYFIN = os.environ.get("JELLYFIN_URL", "http://jellyfin")
 FLARESOLVERR = os.environ.get("FLARESOLVERR_URL", "http://flaresolverr:8191")
 USENET = {name: os.environ.get(f"USENET_{name}", "") for name in
-          ("HOST", "NAME", "PORT", "SSL", "USER", "PASSWORD", "CONNECTIONS")}
+          ("HOST", "PORT", "SSL", "USER", "PASSWORD", "CONNECTIONS")}
 
 MAX_BODY = 4_000_000
 WAIT = int(os.environ.get("WAIT_SECONDS", "600"))
 FOLDERS = (("movie", "/data/media/movies"), ("show", "/data/media/tv"), ("music", "/data/media/music"))
 CATEGORIES = {"category_movies": "holyarrs-movies", "category_shows": "holyarrs-tv",
               "category_music": "holyarrs-music"}
-DOWNLOADERS = (
-    {"name": "qBittorrent", "kind": "qbittorrent", "url": os.environ.get("QBITTORRENT_URL", "http://downloads:8080"),
-     "path": "/data/torrents"},
-    {"name": "NZBGet", "kind": "nzbget", "url": os.environ.get("NZBGET_URL", "http://downloads:6789"),
-     "path": "/data/usenet"},
-)
+QBIT = {"name": "qBittorrent", "kind": "qbittorrent", "url": os.environ.get("QBITTORRENT_URL", "http://downloads:8080"),
+        "path": "/data/torrents"}
+NZB = {"name": "NZBGet", "kind": "nzbget", "url": os.environ.get("NZBGET_URL", "http://downloads:6789"),
+       "path": "/data/usenet"}
+DOWNLOADERS = (QBIT, NZB)
 OLD_CATEGORIES = ("tv", "movies", "music")
 JELLYFIN_LIBRARIES = (("Movies", "movies", "/data/media/movies"), ("Shows", "tvshows", "/data/media/tv"),
                       ("Music", "music", "/data/media/music"))
 OLD_APPS = ("Sonarr", "Radarr", "Lidarr")
+OLD_JELLYFIN_KEY = "homelab"
+SSL_WORDS = {"yes": "yes", "true": "yes", "1": "yes", "no": "no", "false": "no", "0": "no"}
 NZBGET_DEFAULT_LOGIN = ("nzbget", "tegbzn6789")
 JELLYFIN_AUTH = 'MediaBrowser Client="HolyArrs setup", Device="holyarrs-setup", DeviceId="holyarrs-setup", Version="1"'
 
@@ -50,9 +51,16 @@ changed = 0
 failures = []
 
 
+def redact(text):
+    for secret in (PASSWORD, PROWLARR_KEY, HOLYARRS_KEY, USENET["PASSWORD"]):
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
 class Failure(Exception):
     def __init__(self, message, fatal=False):
-        super().__init__(message)
+        super().__init__(redact(message))
         self.fatal = fatal
 
 
@@ -91,7 +99,7 @@ class Client:
         self.headers = headers or {}
         self.strict = strict
 
-    def call(self, method, path, body=None, form=None, text=False):
+    def call(self, method, path, body=None, form=None, text=False, timeout=30):
         headers = dict(self.headers)
         data = None
         if form is not None:
@@ -102,7 +110,7 @@ class Client:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
-            with OPENER.open(req, timeout=30) as resp:
+            with OPENER.open(req, timeout=timeout) as resp:
                 raw = resp.read(MAX_BODY + 1)
                 cookies = [c.split(";")[0] for c in resp.headers.get_all("Set-Cookie") or []]
         except urllib.error.HTTPError as err:
@@ -231,8 +239,6 @@ def bridge_ok(row):
 
 
 def prowlarr(ha):
-    wait_for("prowlarr", PROWLARR)
-
     def find():
         have = rows(ha.get("/bridges"), "bridges")
         return next((r for r in have if r.get("kind") == "prowlarr" and same_url(r.get("url"), PROWLARR)), None)
@@ -296,20 +302,27 @@ def jellyfin_libraries(jf):
 def jellyfin_key(jf):
     def find():
         keys = rows(jf.get("/Auth/Keys"), "Items")
-        return next((k for k in keys if k.get("AppName") == "HolyArrs"), None)
+        return keys, next((k for k in keys if k.get("AppName") == "HolyArrs"), None)
 
-    key = find()
-    if key is None:
+    keys, key = find()
+    made = key is None
+    if made:
         jf.post("/Auth/Keys?app=HolyArrs")
-        key = find()
+        keys, key = find()
     if key is None or not isinstance(key.get("AccessToken"), str) or not key["AccessToken"]:
         raise Failure("Jellyfin has no API key named HolyArrs")
+    note("jellyfin", "API key HolyArrs", made)
+    for old in keys:
+        if old.get("AppName") == OLD_JELLYFIN_KEY and isinstance(old.get("AccessToken"), str) and old["AccessToken"]:
+            jf.delete("/Auth/Keys/" + urllib.parse.quote(old["AccessToken"], safe=""))
+            note("jellyfin", f"API key {OLD_JELLYFIN_KEY} removed", True)
     return key["AccessToken"]
 
 
 def media_server(ha):
     jf = jellyfin_client()
     jellyfin_libraries(jf)
+    token = jellyfin_key(jf)
     have = rows(ha.get("/media-servers"), "media_servers")
     row = next((r for r in have if r.get("kind") == "jellyfin" and
                 (same_url(r.get("url"), JELLYFIN) or r.get("name") == "Jellyfin")), None)
@@ -319,7 +332,7 @@ def media_server(ha):
                 tested(ha, f"/media-servers/{row['id']}/test"):
             note("holyarrs", "Jellyfin media server", False)
             return
-    want = {"url": JELLYFIN, "allow_local_network": True, "token": jellyfin_key(jf)}
+    want = {"url": JELLYFIN, "allow_local_network": True, "token": token}
     if row is None:
         record(ha.post("/media-servers", {**want, "name": "Jellyfin", "kind": "jellyfin"}), "Jellyfin")
     else:
@@ -395,7 +408,7 @@ def prowlarr_setup():
 
 
 def qbittorrent():
-    q = Client(DOWNLOADERS[0]["url"])
+    q = Client(QBIT["url"])
     try:
         refused = q.post("/api/v2/auth/login", form={"username": USER, "password": PASSWORD}, text=True).strip() == "Fails."
     except Failure as err:
@@ -405,10 +418,13 @@ def qbittorrent():
     prefs = q.get("/api/v2/app/preferences")
     if not isinstance(prefs, dict):
         raise Failure("unexpected answer: qBittorrent's preferences")
-    want = {"save_path": DOWNLOADERS[0]["path"], "temp_path_enabled": False, "auto_tmm_enabled": True,
+    want = {"save_path": QBIT["path"], "temp_path_enabled": False, "auto_tmm_enabled": True,
             "torrent_changed_tmm_enabled": True, "save_path_changed_tmm_enabled": True,
             "category_changed_tmm_enabled": True}
-    norm = lambda v: v.rstrip("/") if isinstance(v, str) else v  # noqa: E731
+
+    def norm(v):
+        return v.rstrip("/") if isinstance(v, str) else v
+
     diff = {k: v for k, v in want.items() if norm(prefs.get(k)) != norm(v)}
     if diff:
         q.post("/api/v2/app/setPreferences", form={"json": json.dumps(diff)}, text=True)
@@ -430,29 +446,21 @@ def qbittorrent():
             used = q.get("/api/v2/torrents/info?" + urllib.parse.urlencode({"category": name}))
             if not isinstance(used, list):
                 raise Failure("unexpected answer: qBittorrent's torrent list")
-            if not used:
+            if used:
+                log("qbittorrent", f"old category {name} is in use, kept")
+            else:
                 q.post("/api/v2/torrents/removeCategories", form={"categories": name}, text=True)
-            note("qbittorrent", f"unused category {name} removed", not used)
+                note("qbittorrent", f"unused category {name} removed", True)
 
 
 def nzbget_rpc(method, params, login):
     cred = base64.b64encode(f"{login[0]}:{login[1]}".encode()).decode()
-    req = urllib.request.Request(DOWNLOADERS[1]["url"].rstrip("/") + "/jsonrpc", method="POST",
-                                 data=json.dumps({"method": method, "params": params}).encode(),
-                                 headers={"Authorization": f"Basic {cred}", "Content-Type": "application/json"})
+    api = Client(NZB["url"], {"Authorization": f"Basic {cred}"})
     try:
-        with OPENER.open(req, timeout=60) as resp:
-            raw = resp.read(MAX_BODY + 1)
-    except urllib.error.HTTPError as err:
-        err.close()
-        raise Failure(f"NZBGet {method}: HTTP {err.code}") from None
-    except (urllib.error.URLError, OSError) as err:
+        answer = api.post("/jsonrpc", {"method": method, "params": params}, timeout=60)
+    except Failure as err:
         raise Failure(f"NZBGet {method}: {err}") from None
-    try:
-        answer = json.loads(raw[:MAX_BODY])
-    except ValueError:
-        answer = None
-    if len(raw) > MAX_BODY or not isinstance(answer, dict) or "result" not in answer:
+    if not isinstance(answer, dict) or "result" not in answer:
         raise Failure(f"NZBGet {method}: unexpected answer")
     return answer["result"]
 
@@ -463,18 +471,18 @@ def usenet_values():
             sys.exit(f"USENET_{name} must not contain control characters")
     if not USENET["HOST"]:
         return {}
-    if USENET["SSL"] not in ("", "yes", "no"):
-        sys.exit("USENET_SSL must be yes or no")
+    if USENET["SSL"] and USENET["SSL"].lower() not in SSL_WORDS:
+        sys.exit("USENET_SSL must be yes, no, true, false, 1 or 0")
     for name, top in (("PORT", 65535), ("CONNECTIONS", 999)):
         if USENET[name] and not (USENET[name].isascii() and USENET[name].isdigit() and 1 <= int(USENET[name]) <= top):
             sys.exit(f"USENET_{name} must be a number from 1 to {top}")
-    return {"Server1.Active": "yes", "Server1.Name": USENET["NAME"] or USENET["HOST"],
+    return {"Server1.Active": "yes", "Server1.Name": USENET["HOST"],
             "Server1.Host": USENET["HOST"], "Server1.Port": USENET["PORT"] or "563",
-            "Server1.Encryption": USENET["SSL"] or "yes", "Server1.Username": USENET["USER"],
+            "Server1.Encryption": SSL_WORDS[USENET["SSL"].lower()] if USENET["SSL"] else "yes", "Server1.Username": USENET["USER"],
             "Server1.Password": USENET["PASSWORD"], "Server1.Connections": USENET["CONNECTIONS"] or "8"}
 
 
-def nzbget():
+def nzbget(usenet):
     login = (USER, PASSWORD)
     try:
         nzbget_rpc("version", [], login)
@@ -489,14 +497,14 @@ def nzbget():
         raise Failure("unexpected answer: NZBGet's settings")
     conf = {o["Name"]: str(o.get("Value", "")) for o in conf}
     want = {"ControlUsername": USER, "ControlPassword": PASSWORD,
-            "DestDir": f"{DOWNLOADERS[1]['path']}/completed", "InterDir": f"{DOWNLOADERS[1]['path']}/intermediate"}
+            "DestDir": f"{NZB['path']}/completed", "InterDir": f"{NZB['path']}/intermediate"}
     for i, name in enumerate(CATEGORIES.values(), start=1):
         want[f"Category{i}.Name"] = name
         want[f"Category{i}.DestDir"] = ""
     for i in range(len(CATEGORIES) + 1, 10):
         if conf.get(f"Category{i}.Name"):
             want[f"Category{i}.Name"] = ""
-    want.update(usenet_values())
+    want.update(usenet)
     diff = {k: v for k, v in want.items() if conf.get(k, "") != v}
     if diff:
         conf.update(diff)
@@ -512,8 +520,8 @@ def nzbget():
                 if time.time() > deadline:
                     raise Failure("did not come back after applying its settings") from None
                 time.sleep(3)
-    note("nzbget", "login, folders, categories" + (" and Usenet server" if USENET["HOST"] else ""), bool(diff))
-    if not USENET["HOST"]:
+    note("nzbget", "login, folders, categories" + (" and Usenet server" if usenet else ""), bool(diff))
+    if not usenet:
         log("nzbget", "no USENET_HOST in secrets.env: no news server set")
 
 
@@ -522,14 +530,14 @@ def main():
         sys.exit("ADMIN_USER, ADMIN_PASSWORD and PROWLARR_API_KEY must be set")
     if not re.fullmatch(r"hak_[A-Za-z0-9_-]{43}", HOLYARRS_KEY):
         sys.exit("HOLYARRS_API_KEY must be 'hak_' and 43 characters of A-Z a-z 0-9 - _")
-    usenet_values()
+    usenet = usenet_values()
     wait_for("holyarrs", HOLYARRS + "/readyz")
     ha = Client(HOLYARRS + "/api/v1", {"X-Api-Key": HOLYARRS_KEY}, strict=True)
     step("holyarrs", library_folders, ha)
     for spec in DOWNLOADERS:
         wait_for(spec["name"].lower(), spec["url"])
     step("qbittorrent", qbittorrent)
-    step("nzbget", nzbget)
+    step("nzbget", nzbget, usenet)
     for spec in DOWNLOADERS:
         step("holyarrs", downloader, ha, spec)
     prowlarr_setup()
