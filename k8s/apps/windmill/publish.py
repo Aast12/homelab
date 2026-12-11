@@ -184,6 +184,10 @@ for exists, method, delete in [
     *[(f"variables/exists/f/banks/{name}", "DELETE", f"variables/delete/f/banks/{name}")
       for name in ("sure_api_key", "nubank_debit", "nubank_credit")],
     ("folders/exists/banks", "DELETE", "folders/delete/banks"),
+    ("scripts/exists/p/f/media/configure", "POST", "scripts/delete/p/f/media/configure"),
+    *[(f"variables/exists/f/media/{name}", "DELETE", f"variables/delete/f/media/{name}")
+      for name in ("settings", "jellyfin_api_key")],
+    ("folders/exists/media", "DELETE", "folders/delete/media"),
 ]:
     if must("GET", f"{w}/{exists}") == "true":
         must(method, f"{w}/{delete}")
