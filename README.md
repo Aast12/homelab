@@ -204,22 +204,20 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
    done
    ```
 
-3. If this install already has the VPN key and Usenet settings in `k8s/apps/arr/secrets.env`, move
-   them to Infisical first; they now live there, not in `secrets.env`:
-   1. In Infisical create the folder `/arr` in `prod` and copy the CURRENT values from `secrets.env`
-      into it exactly: `WIREGUARD_PRIVATE_KEY`, and `SERVER_COUNTRIES` and the `USENET_*` ones if
-      set. Never generate a new WireGuard key. `k8s/lab.sh` skips the `arr` folder until the
-      Infisical operator ([4](#4-secrets-in-infisical)) is configured.
-   2. Run `k8s/lab.sh apply arr`, then check that
-      `kubectl -n media get secret arr-external` exists and that the downloads Pod's VPN is
-      connected. The downloaders start only once the VPN is up, so the Pod being Ready is the check;
-      the VPN's own log is `kubectl -n media logs deploy/downloads -c gluetun`.
-   3. Only then delete those lines (`WIREGUARD_PRIVATE_KEY`, `SERVER_COUNTRIES`, `USENET_*`) from
-      `secrets.env`.
-4. In `k8s/apps/arr/secrets.env` delete the old keys `SONARR_API_KEY`, `RADARR_API_KEY`,
-   `LIDARR_API_KEY`, `BAZARR_API_KEY` and the subtitle settings; they are not read. The apply in the
-   next step changes the `arr` Secret, so it restarts Prowlarr, HolyArrs and the downloads Pod once:
-   the VPN reconnects and downloads pause and resume.
+3. Copy the VPN key and the Usenet settings into Infisical; they now live there, not in
+   `secrets.env`. In Infisical ([4](#4-secrets-in-infisical)) create the folder `/arr` in `prod` and
+   copy the CURRENT values from `k8s/apps/arr/secrets.env` into it exactly: `WIREGUARD_PRIVATE_KEY`,
+   and `SERVER_COUNTRIES` and the `USENET_*` ones if set. Never generate a new WireGuard key.
+4. Keep a copy of `secrets.env` outside the repo until step 6 passes, then delete from `secrets.env` the old keys
+   `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY` and the subtitle settings
+   (they are not read) and the lines you copied to Infisical. The apply in the next step changes the
+   `arr` Secret, so it restarts Prowlarr, HolyArrs and the downloads Pod once: the VPN reconnects and
+   downloads pause and resume.
+
+   ```bash
+   install -m 600 k8s/apps/arr/secrets.env ~/arr-secrets.env.before-holyarrs
+   ```
+
 5. Apply, then read the Job's log. It removes the old applications from Prowlarr and the `homelab` API
    key from Jellyfin, and ends with `done: N changes`. Applying Windmill removes the old media script,
    its variables and its folder:
@@ -230,14 +228,19 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
    k8s/lab.sh apply windmill
    ```
 
+   `k8s/lab.sh apply arr` first waits up to two minutes for Infisical to provide
+   `WIREGUARD_PRIVATE_KEY`, and skips `arr` with a message if it does not.
+
 6. Verify. A second `k8s/lab.sh apply arr` ends the Job log with `done: 0 changes`;
    `kubectl -n media get deploy,svc,ingress` lists none of the five old apps; Prowlarr under
-   **Settings > Apps** has only the applications named `HolyArrs ...`; and HolyArrs's pages in the list
-   above all work.
-7. Last, only once HolyArrs works: delete the old apps' config claims. This deletes the old apps'
-   settings and databases for good.
+   **Settings > Apps** has only the applications named `HolyArrs ...`; HolyArrs's pages in the list
+   above all work; and the downloads Pod is Ready (qBittorrent and NZBGet start only once the VPN is
+   up; the VPN's own log is `kubectl -n media logs deploy/downloads -c gluetun`).
+7. Last, only once HolyArrs works: delete the old apps' config claims and the copy of `secrets.env`.
+   This deletes the old apps' settings and databases for good.
 
    ```bash
+   rm ~/arr-secrets.env.before-holyarrs
    for app in sonarr radarr lidarr bazarr jellyseerr; do
      kubectl -n media delete pvc/$app-config --ignore-not-found
    done
