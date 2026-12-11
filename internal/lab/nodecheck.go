@@ -17,8 +17,19 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
+//go:embed probe_common.sh
+var commonProbe string
+
 //go:embed probe.sh
-var probeScript string
+var nodeProbe string
+
+//go:embed probe_core.sh
+var coreProbe string
+
+var (
+	probeScript     = commonProbe + nodeProbe
+	coreProbeScript = commonProbe + coreProbe
+)
 
 const (
 	probeOutputLimit = 64 << 10
@@ -34,7 +45,10 @@ var (
 		"kernel", "arch", "hostname", "uid", "systemd", "sudo", "k3s_units", "k3s_version",
 		"server_reach", "addrs", "ntp", "swap_lines", "cgroup_v2", "cgroup_controllers", "raspberry_pi",
 		"module_overlay", "module_br_netfilter", "curl", "disk_free_kb", "firewall_ufw",
-		"firewall_firewalld", "data", "probe",
+		"firewall_firewalld", "data", "probe", "bash", "python3", "publish_dns", "env_example",
+		"docker", "compose", "docker_state", "git", "repo", "repo_branch", "repo_commit", "env_file", "env_missing",
+		"pi_ip", "cluster_ip", "data_certs", "data_ha", "ha_storage", "dbus", "netbird", "resolved_stub",
+		"port_53", "port_80", "port_443", "port_8080",
 	}
 	k8sArch = map[string]string{"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "arm", "armv6l": "arm"}
 )
@@ -92,7 +106,7 @@ func parseAddrs(s string) []netip.Prefix {
 // machineChecks fails only for what stops node add or k3s.
 func machineChecks(f facts, in nodeInput) []Check {
 	checks := []Check{
-		sudoCheck(f),
+		sudoCheck(f, "node add", Check{"sudo", Warn, "node add will ask for the sudo password; allow passwordless sudo for this user to avoid it"}),
 		osCheck(f),
 		archCheck(f, in),
 		hostnameCheck(f, in),
@@ -104,7 +118,7 @@ func machineChecks(f facts, in nodeInput) []Check {
 		cgroupCheck(f),
 		moduleCheck(f),
 		curlCheck(f),
-		diskCheck(f),
+		diskCheck(f, minFreeKB, "under /var/lib", "k3s, images and volumes want at least 20 GB"),
 		firewallCheck(f),
 	}
 	if in.Media {
@@ -113,29 +127,42 @@ func machineChecks(f facts, in nodeInput) []Check {
 	return checks
 }
 
-func sudoCheck(f facts) Check {
+func sudoCheck(f facts, runner string, password Check) Check {
 	switch f["sudo"] {
 	case "ok":
 		return Check{"sudo", OK, "passwordless"}
 	case "password":
-		return Check{"sudo", Warn, "node add will ask for the sudo password; allow passwordless sudo for this user to avoid it"}
+		return password
 	case "missing":
-		return Check{"sudo", Fail, "sudo is not installed: node add runs sudo, install it and allow this user to use it"}
+		return Check{"sudo", Fail, "sudo is not installed: " + runner + " runs sudo, install it and allow this user to use it"}
 	}
 	return unknown("sudo", "whether sudo works")
 }
 
-func osCheck(f facts) Check {
-	kernel := f["kernel"]
-	switch {
-	case kernel == "":
+func kernelCheck(f facts, why string) Check {
+	switch kernel := f["kernel"]; kernel {
+	case "":
 		return unknown("os", "the operating system")
-	case kernel != "Linux":
-		return Check{"os", Fail, kernel + " is not Linux: k3s runs on Linux only, install a Linux distribution with systemd"}
-	case f["systemd"] != "yes":
+	case "Linux":
+		return Check{"os", OK, "Linux"}
+	default:
+		return Check{"os", Fail, kernel + " is not Linux: " + why}
+	}
+}
+
+func osCheck(f facts) Check {
+	c := kernelCheck(f, "k3s runs on Linux only, install a Linux distribution with systemd")
+	if c.Result != OK {
+		return c
+	}
+	if f["systemd"] != "yes" {
 		return Check{"os", Fail, "systemd is not running: k3s is installed as a systemd service, use a Linux distribution that boots with systemd"}
 	}
 	return Check{"os", OK, "Linux with systemd"}
+}
+
+func archName(raw string) string {
+	return cmp.Or(k8sArch[raw], raw)
 }
 
 func archCheck(f facts, in nodeInput) Check {
@@ -143,7 +170,7 @@ func archCheck(f facts, in nodeInput) Check {
 	if raw == "" {
 		return unknown("arch", "the CPU architecture")
 	}
-	arch := cmp.Or(k8sArch[raw], raw)
+	arch := archName(raw)
 	var have []string
 	for _, n := range in.Cluster {
 		if !slices.Contains(have, n.Arch) {
@@ -300,15 +327,15 @@ func curlCheck(f facts) Check {
 	return unknown("curl", "whether curl is installed")
 }
 
-func diskCheck(f facts) Check {
+func diskCheck(f facts, minKB int64, where, advice string) Check {
 	kb, err := strconv.ParseInt(f["disk_free_kb"], 10, 64)
 	switch {
 	case err != nil || kb < 0:
 		return unknown("disk", "the free disk space")
-	case kb < minFreeKB:
-		return Check{"disk", Warn, fmt.Sprintf("%d GB free under /var/lib: k3s, images and volumes want at least 20 GB", kb>>20)}
+	case kb < minKB:
+		return Check{"disk", Warn, fmt.Sprintf("%d GB free %s: %s", kb>>20, where, advice)}
 	}
-	return Check{"disk", OK, fmt.Sprintf("%d GB free under /var/lib", kb>>20)}
+	return Check{"disk", OK, fmt.Sprintf("%d GB free %s", kb>>20, where)}
 }
 
 func firewallCheck(f facts) Check {
@@ -354,15 +381,19 @@ func (w *capWriter) Write(p []byte) (int, error) {
 // probe runs the probe script on target in one ssh call. sshOpts go before
 // the target.
 func probe(target, server string, sshOpts []string) ([]byte, error) {
+	return runProbe(probeScript, target, server, sshOpts)
+}
+
+func runProbe(script, target, arg string, sshOpts []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=" + sshConnectSecs}
 	args = append(args, sshOpts...)
-	args = append(args, "--", target, "sh -s -- "+shellQuote(server))
+	args = append(args, "--", target, "sh -s -- "+shellQuote(arg))
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.WaitDelay = sshWaitDelay
 	out, errOut := &capWriter{max: probeOutputLimit + 1}, &capWriter{max: 2048}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(probeScript), out, errOut
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(script), out, errOut
 	if err := cmd.Run(); err != nil {
 		return nil, errors.New(sshFailure(target, errOut.buf.String(), err))
 	}

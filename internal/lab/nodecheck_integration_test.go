@@ -25,6 +25,7 @@ const sshdImage = "debian:trixie"
 type sshMachine struct {
 	opts []string
 	port int
+	c    testcontainers.Container
 }
 
 func sshKey(t *testing.T, dir, name string) string {
@@ -95,7 +96,7 @@ func startSSHD(t *testing.T) sshMachine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sshMachine{opts: sshOptions(t, dir, key, port), port: port}
+	return sshMachine{opts: sshOptions(t, dir, key, port), port: port, c: c}
 }
 
 func TestProbeAgainstRealSSHD(t *testing.T) {
