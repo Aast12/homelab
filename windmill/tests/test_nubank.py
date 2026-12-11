@@ -10,7 +10,8 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from f.finance import nubank as ni
-from f.finance.importer import Refused
+from f.finance import importer
+from f.finance.records import Refused
 
 PDF = b"%PDF-1.4 statement"
 
@@ -70,12 +71,12 @@ class Debit(unittest.TestCase):
         self.st = ni.from_text(DEBIT, PDF)
 
     def test_reads_period_balance_and_account(self):
-        self.assertEqual((self.st.kind, self.st.ref, self.st.label), ("debit", "00011112222", "Cuenta Nu (débito)"))
+        self.assertEqual((self.st.label, self.st.expects), ("Cuenta Nu (débito)", {"statement_ref": "00011112222"}))
         self.assertEqual((str(self.st.start), str(self.st.end)), ("2026-09-01", "2026-09-30"))
         self.assertEqual(self.st.balance, Decimal("1209.75"))
 
-    def test_goes_to_the_debit_variable_and_a_depository_account(self):
-        self.assertEqual((self.st.source, self.st.setting, self.st.account_types), ("nubank", "nubank_debit", ("depository",)))
+    def test_goes_to_the_debit_variable_into_an_account_of_any_type(self):
+        self.assertEqual((self.st.source, self.st.setting, self.st.account_types), ("nubank", "nubank_debit", ()))
         self.assertEqual(self.st.purchases, [])
 
     def test_skips_cajita_moves_and_adds_interest(self):
@@ -108,12 +109,13 @@ class Credit(unittest.TestCase):
         self.st = ni.from_text(CREDIT, PDF)
 
     def test_reads_card_period_and_balance(self):
-        self.assertEqual((self.st.kind, self.st.ref, self.st.label), ("credit", "1234", "Tarjeta de crédito ••1234"))
+        self.assertEqual((self.st.label, self.st.expects), (
+            "Tarjeta de crédito ••1234", {"statement_ref": "1234", "primary_holder": "ana ejemplo"}))
         self.assertEqual((str(self.st.start), str(self.st.end)), ("2026-09-06", "2026-10-05"))
         self.assertEqual(self.st.balance, Decimal("350.00"))
 
-    def test_goes_to_the_credit_variable_and_a_credit_card_account(self):
-        self.assertEqual((self.st.source, self.st.setting, self.st.account_types), ("nubank", "nubank_credit", ("credit_card",)))
+    def test_goes_to_the_credit_variable_into_an_account_of_any_type(self):
+        self.assertEqual((self.st.source, self.st.setting, self.st.account_types), ("nubank", "nubank_credit", ()))
 
     def test_rows_dates_and_signs(self):
         rows = [(str(t.date), t.name, t.amount) for t in self.st.transactions]
@@ -142,7 +144,7 @@ class Credit(unittest.TestCase):
 
 
 class Ids(unittest.TestCase):
-    def test_ids_are_the_ones_earlier_imports_wrote(self):
+    def test_ids_are_fixed_values_sure_matches_on(self):
         self.assertEqual([t.external_id for t in ni.from_text(DEBIT, PDF).transactions], [
             "nu-debit-52bff038eb6cd8a74278360f", "nu-debit-d57b3006c2389380b82e2fc6",
             "nu-debit-f4049cad3c742affd1f18783", "nu-debit-e4ff092126af554608b2f4d4"])
@@ -175,55 +177,32 @@ class WrappedYearsAndRevolvingBalance(unittest.TestCase):
         self.assertEqual(len(st.transactions), 5)
 
 
-class Check(unittest.TestCase):
-    debit = {"statement_ref": "00011112222", "sure_account_id": "x"}
-    credit = {"statement_ref": "1234", "sure_account_id": "x", "primary_holder": "Ana Ejemplo"}
-
-    def test_the_configured_account_is_accepted(self):
-        self.assertIsNone(ni.check(ni.from_text(DEBIT, PDF), self.debit))
-        self.assertIsNone(ni.check(ni.from_text(CREDIT, PDF), self.credit))
-
-    def test_the_holder_is_compared_without_case_or_extra_spaces(self):
-        self.assertIsNone(ni.check(ni.from_text(CREDIT, PDF), {**self.credit, "primary_holder": "  ANA   ejemplo "}))
-
-    def test_a_statement_of_another_account_is_refused(self):
-        for fixture, setting in ((DEBIT, self.debit), (CREDIT, self.credit)):
-            for ref in ("9999", "", None, 1234, "00011112222 ", "1234 "):
-                with self.subTest(fixture=fixture[:20], ref=ref), self.assertRaisesRegex(Refused, "configured Nubank"):
-                    ni.check(ni.from_text(fixture, PDF), {**setting, "statement_ref": ref})
-        with self.assertRaisesRegex(Refused, "configured Nubank"):
-            ni.check(ni.from_text(DEBIT, PDF), {"sure_account_id": "x"})
-
-    def test_a_credit_card_shared_with_another_holder_is_refused(self):
-        for holder in ("Another Person", "", None, 5, "Ana"):
-            with self.subTest(holder=holder), self.assertRaisesRegex(Refused, "cardholder"):
-                ni.check(ni.from_text(CREDIT, PDF), {**self.credit, "primary_holder": holder})
-        with self.assertRaisesRegex(Refused, "cardholder"):
-            ni.check(ni.from_text(CREDIT, PDF), {"statement_ref": "1234", "sure_account_id": "x"})
-
-    def test_a_credit_statement_that_names_no_single_holder_is_refused(self):
+class Expects(unittest.TestCase):
+    def test_a_credit_statement_names_its_holder_only_when_it_has_exactly_one(self):
         two = CREDIT.replace("Tarjeta titular: Ana Ejemplo", "Tarjeta titular: Ana Ejemplo\n                     Tarjeta titular: Otra Persona")
-        st = ni.from_text(two, PDF)
-        self.assertEqual(st.holder, "")
-        with self.assertRaisesRegex(Refused, "cardholder"):
-            ni.check(st, {**self.credit, "primary_holder": ""})
+        none = CREDIT.replace("Tarjeta titular: Ana Ejemplo", "")
+        for text, holder in ((CREDIT.replace("Ana Ejemplo", "  ANA   Ejemplo "), "ana ejemplo"), (two, ""), (none, "")):
+            self.assertEqual(ni.from_text(text, PDF).expects["primary_holder"], holder)
+
+    def test_a_debit_statement_expects_only_its_account_number(self):
+        self.assertEqual(list(ni.from_text(DEBIT, PDF).expects), ["statement_ref"])
 
 
 class Claims(unittest.TestCase):
     def test_a_pdf_whose_text_is_a_nubank_statement_is_claimed(self):
         for text in (DEBIT, CREDIT):
             with patch.object(ni, "pdf_text", return_value=text):
-                self.assertTrue(ni.claims(PDF, "statement.pdf"))
-                self.assertTrue(ni.claims(PDF, ""))
+                self.assertTrue(ni.claims(PDF))
+                self.assertTrue(ni.claims(PDF))
 
     def test_a_pdf_of_anything_else_is_not_claimed(self):
         with patch.object(ni, "pdf_text", return_value="Estado de cuenta de otro banco"):
-            self.assertFalse(ni.claims(PDF, "statement.pdf"))
+            self.assertFalse(ni.claims(PDF))
 
     def test_bytes_that_are_not_a_pdf_are_not_claimed_without_reading_them(self):
         with patch.object(ni, "pdf_text") as extract:
             for data in (b"", b"hello", b" %PDF-1.4", b"x" + PDF, b"Fecha,Descripcion,Cantidad,Saldo\n"):
-                self.assertFalse(ni.claims(data, "statement.pdf"))
+                self.assertFalse(ni.claims(data))
             extract.assert_not_called()
 
     def test_the_text_is_read_once_for_claiming_and_parsing(self):
@@ -234,26 +213,11 @@ class Claims(unittest.TestCase):
         def reader(stream):
             reads.append(stream)
             return types.SimpleNamespace(pages=pages)
-        ni.pdf_text.cache_clear()
+        importer.pdf_text.cache_clear()
         with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(errors=errors, PdfReader=reader)}):
-            self.assertTrue(ni.claims(PDF, ""))
-            self.assertEqual(ni.parse(PDF).kind, "debit")
+            self.assertTrue(ni.claims(PDF))
+            self.assertEqual(ni.parse(PDF).setting, "nubank_debit")
         self.assertEqual(len(reads), 1)
-
-    def test_a_damaged_pdf_is_refused_as_not_readable(self):
-        errors = types.SimpleNamespace(PyPdfError=type("PyPdfError", (Exception,), {}))
-
-        def reader(_):
-            raise errors.PyPdfError("Stream has ended unexpectedly")
-        ni.pdf_text.cache_clear()
-        with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(errors=errors, PdfReader=reader)}):
-            for call in (ni.claims, lambda data, name: ni.parse(data)):
-                with self.assertRaisesRegex(Refused, "not a readable PDF"):
-                    call(b"%PDF-1.4 x", "x.pdf")
-
-    def test_a_pdf_over_25_mib_is_refused(self):
-        with self.assertRaisesRegex(Refused, "at most 25 MiB"):
-            ni.claims(b"%PDF-" + b"x" * ni.MAX_BYTES, "statement.pdf")
 
     def test_text_that_is_not_a_statement_is_refused_by_parse(self):
         with self.assertRaisesRegex(Refused, "not a Nubank"):

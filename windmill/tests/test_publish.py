@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).parents[2]
 PUBLISH = ROOT / "k8s/apps/windmill/publish.py"
-SERVICE = ROOT / "k8s/apps/windmill/sure_import.py"
+SERVICE = ROOT / "k8s/apps/windmill/sure_upload.py"
 FINANCE = ROOT / "windmill/f/finance"
 SOURCES = {"UPLOAD_TOKEN": "upload-secret", "SURE_API_KEY": "key", "NUBANK_DEBIT": '{"statement_ref": "1"}',
            "NUBANK_CREDIT": '{"statement_ref": "2"}', "BRIQ": '{"sure_account_id": "x"}'}
@@ -132,11 +132,17 @@ def modules():
     return {p.stem: p.read_text() for p in FINANCE.glob("*.py")}
 
 
+def import_paths(code):
+    """Every module path the code imports, with its relative level."""
+    for node in ast.walk(ast.parse(code)):
+        if isinstance(node, ast.ImportFrom):
+            yield node.module or "", node.level
+        elif isinstance(node, ast.Import):
+            yield from ((a.name, 0) for a in node.names)
+
+
 def imports(code):
-    found = set()
-    for module, names in re.findall(r"^from f\.finance(\.\w+)? import (.+)$", code, re.M):
-        found |= {module[1:]} if module else {n.strip() for n in names.split(",")}
-    return found
+    return {path.split(".")[2] for path, _ in import_paths(code) if path.startswith("f.finance.")}
 
 
 class Scripts(unittest.TestCase):
@@ -209,10 +215,10 @@ class Token(unittest.TestCase):
         stack = Stack()
         stack.run()
         self.assertEqual(stack.bodies("/users/tokens/create"), [{
-            "label": "sure-import", "workspace_id": "homelab", "scopes": [f"jobs:run:scripts:{ENTRY}"], "admin": True}])
+            "label": "sure-upload", "workspace_id": "homelab", "scopes": [f"jobs:run:scripts:{ENTRY}"], "admin": True}])
         _, path, body = next(r for r in stack.requests if r[0] == "POST" and r[1].startswith("https://kubernetes"))
         self.assertTrue(path.endswith("/namespaces/windmill/secrets"))
-        self.assertEqual((body["metadata"]["name"], body["stringData"]), ("sure-import-token", {"WINDMILL_TOKEN": "new-token"}))
+        self.assertEqual((body["metadata"]["name"], body["stringData"]), ("sure-upload-token", {"WINDMILL_TOKEN": "new-token"}))
 
     def test_a_token_that_still_works_is_kept_and_no_second_one_is_made(self):
         stack = Stack(kept_token="kept-token")
@@ -221,7 +227,7 @@ class Token(unittest.TestCase):
         self.assertEqual([r for r in stack.requests if r[0] in ("POST", "PATCH") and r[1].startswith("https://kubernetes")], [])
 
     def test_old_tokens_of_the_upload_service_are_deleted_and_the_current_one_and_others_are_kept(self):
-        tokens = (("nubank-upload", "old-a"), ("sure-import", "old-b"), ("sure-import", "new-tok"), ("something-else", "other"))
+        tokens = (("nubank-upload", "old-a"), ("sure-upload", "old-b"), ("sure-upload", "new-tok"), ("something-else", "other"))
         for kept in (None, "new-token"):
             with self.subTest(kept=kept):
                 stack = Stack(tokens=tokens, kept_token=kept)
@@ -232,11 +238,11 @@ class Token(unittest.TestCase):
 
 class Cleanup(unittest.TestCase):
     def test_what_no_longer_belongs_is_deleted_last_and_what_is_published_is_kept(self):
-        stack = Stack(scripts=("f/finance/briq", "f/finance/sure_import", "f/finance/old_importer", "f/finance/nubank_upload"))
+        stack = Stack(scripts=("f/finance/briq", "f/finance/sure_import", "f/finance/old_importer", "f/finance/stale"))
         self.assertIsNone(stack.run())
         w = "/w/homelab"
         self.assertEqual(stack.deletes(), [
-            ("POST", f"{w}/scripts/delete/p/f/finance/old_importer"), ("POST", f"{w}/scripts/delete/p/f/finance/nubank_upload"),
+            ("POST", f"{w}/scripts/delete/p/f/finance/old_importer"), ("POST", f"{w}/scripts/delete/p/f/finance/stale"),
             ("POST", f"{w}/scripts/delete/p/f/banks/nubank"),
             *[("DELETE", f"{w}/variables/delete/f/banks/{n}") for n in ("sure_api_key", "nubank_debit", "nubank_credit")],
             ("DELETE", f"{w}/folders/delete/banks")])
@@ -265,7 +271,20 @@ class Coupling(unittest.TestCase):
 
     def test_the_entry_takes_what_the_service_sends(self):
         from f.finance import sure_import
-        self.assertEqual(list(inspect.signature(sure_import.main).parameters), ["file", "filename", "dry_run"])
+        self.assertEqual(list(inspect.signature(sure_import.main).parameters), ["file", "dry_run"])
+
+    def test_every_import_of_a_finance_module_names_its_full_module_path(self):
+        for name, code in modules().items():
+            for path, level in import_paths(code):
+                if level or path.split(".")[0] == "f":
+                    with self.subTest(module=name, path=path):
+                        self.assertEqual(level, 0)
+                        self.assertRegex(path, r"^f\.finance\.\w+$")
+                        self.assertIn(path.split(".")[2], modules())
+
+    def test_only_the_entry_pins_a_library(self):
+        for name, code in modules().items():
+            self.assertEqual(code.startswith("# requirements:"), name == "sure_import", name)
 
     def test_every_module_ships_in_the_scripts_config_map(self):
         listed = (ROOT / "windmill/kustomization.yaml").read_text()

@@ -1,6 +1,3 @@
-# requirements:
-# pypdf==6.21.4
-
 """Read Nubank México statements (PDF) for the Sure import.
 
 Two statement kinds are recognised:
@@ -17,37 +14,14 @@ Windmill library module, registered in f/finance/sure_import.
 
 from __future__ import annotations
 
-import dataclasses
-import functools
-import io
 import re
 from decimal import Decimal
 
-from f.finance.importer import Parsed, Refused, Statement, Transaction, Valuation, money, occurrence_ids, spanish_date
+from f.finance.importer import money, occurrence_ids, pdf_text, spanish_date
+from f.finance.records import Parsed, Refused, Statement, Transaction, Valuation
 
-MAX_BYTES = 25 * 1024 * 1024
 DATE = r"(\d{2}) ([A-Z]{3}) (\d{4})"
 AMOUNT = r"([+-])\$([\d,]+\.\d{2})"
-
-
-@dataclasses.dataclass(kw_only=True)
-class Nubank(Parsed):
-    kind: str                # "debit" or "credit"
-    ref: str                 # account number or card last 4
-    holder: str = ""         # credit: the primary cardholder, lowercase; empty when the PDF names none or several
-
-
-@functools.lru_cache(maxsize=1)
-def pdf_text(data: bytes) -> str:
-    if len(data) > MAX_BYTES:
-        raise Refused("Expected a statement PDF of at most 25 MiB")
-    import pypdf
-
-    try:
-        reader = pypdf.PdfReader(io.BytesIO(data))
-        return "\n".join(p.extract_text(extraction_mode="layout") for p in reader.pages)
-    except (pypdf.errors.PyPdfError, ValueError) as e:
-        raise Refused(f"not a readable PDF: {e}") from None
 
 
 def kind_of(text: str) -> str | None:
@@ -58,16 +32,8 @@ def kind_of(text: str) -> str | None:
     return None
 
 
-def claims(file: bytes, filename: str) -> bool:
+def claims(file: bytes) -> bool:
     return file.startswith(b"%PDF-") and kind_of(pdf_text(file)) is not None
-
-
-def check(parsed: Nubank, setting: dict) -> None:
-    if parsed.kind == "credit" and (
-            not parsed.holder or parsed.holder != " ".join(str(setting.get("primary_holder", "")).split()).casefold()):
-        raise Refused("The cardholder does not match the configured Nubank account")
-    if parsed.ref != setting.get("statement_ref"):
-        raise Refused("The statement does not match the configured Nubank account")
 
 
 WRAPPED_YEARS = re.compile(r"^(?P<line>.*)\n[ \t]*(?P<years>\d{4}(?:[ \t]+\d{4})?)[ \t]*$", re.M)
@@ -90,22 +56,16 @@ def unwrap_years(text: str) -> str:
     return WRAPPED_YEARS.sub(fix, text)
 
 
-def parse(file: bytes) -> Nubank:
+def parse(file: bytes) -> Parsed:
     return from_text(pdf_text(file), file)
 
 
-def from_text(text: str, pdf: bytes) -> Nubank:
+def from_text(text: str, pdf: bytes) -> Parsed:
     text = unwrap_years(text)
     kind = kind_of(text)
     if not kind:
         raise Refused("not a Nubank debit or credit card statement")
-    st = (parse_credit if kind == "credit" else parse_debit)(text, pdf)
-    # Same date, name and amount can repeat in one statement (two identical
-    # coffees); the occurrence number keeps their ids apart and stable.
-    ids = occurrence_ids([(st.kind, st.ref, t.date, t.name, -t.amount) for t in st.transactions], f"nu-{st.kind}-")
-    for t, external_id in zip(st.transactions, ids):
-        t.external_id = external_id
-    return st
+    return (parse_credit if kind == "credit" else parse_debit)(text, pdf)
 
 
 def summary_amount(text: str, label: str) -> Decimal:
@@ -115,18 +75,21 @@ def summary_amount(text: str, label: str) -> Decimal:
     return money(m.group(2)) * (-1 if m.group(1) == "-" else 1)
 
 
-TYPES = {"debit": ("Nu Débito", "depository"), "credit": ("Nu Crédito", "credit_card")}
+NAMES = {"debit": "Nu Débito", "credit": "Nu Crédito"}
 
 
-def build(kind: str, label: str, ref: str, pdf: bytes, start, end, opening: Decimal | None, closing: Decimal,
-          transactions: list[Transaction], holder: str = "") -> Nubank:
-    name, account_type = TYPES[kind]
-    return Nubank(
+def build(kind: str, label: str, pdf: bytes, start, end, opening: Decimal | None, closing: Decimal,
+          transactions: list[Transaction], expects: dict[str, str]) -> Parsed:
+    # Same date, name and amount can repeat in one statement (two identical coffees);
+    # the occurrence number keeps their ids apart and stable.
+    ids = occurrence_ids([(kind, expects["statement_ref"], t.date, t.name, -t.amount) for t in transactions], f"nu-{kind}-")
+    for t, external_id in zip(transactions, ids):
+        t.external_id = external_id
+    return Parsed(
         label=label, start=start, end=end, balance=closing, source="nubank", setting=f"nubank_{kind}",
-        account_types=(account_type,), transactions=transactions,
-        statement=Statement(pdf, f"{name} {start} a {end}.pdf", start, end, opening, closing),
-        valuation=Valuation(end, closing, f"Saldo según estado de cuenta Nu {start} a {end}"),
-        kind=kind, ref=ref, holder=holder)
+        transactions=transactions, expects=expects,
+        statement=Statement(pdf, f"{NAMES[kind]} {start} a {end}.pdf", start, end, opening, closing),
+        valuation=Valuation(end, closing, f"Saldo según estado de cuenta Nu {start} a {end}"))
 
 
 # ------------------------------------------------------------------ debit
@@ -134,7 +97,7 @@ def build(kind: str, label: str, ref: str, pdf: bytes, start, end, opening: Deci
 CAJITA_MOVE = re.compile(r"^(Depósito en Cajita|Retiro de Cajita):")
 
 
-def parse_debit(text: str, pdf: bytes) -> Nubank:
+def parse_debit(text: str, pdf: bytes) -> Parsed:
     acct = re.search(r"Cuenta Nu:\s*(\d+)", text).group(1)
     pm = re.search(r"Periodo: del (\d{2})(?: ([a-z]{3}))? al (\d{2}) ([a-z]{3}) (\d{4})", text)
     if not pm:
@@ -193,12 +156,12 @@ def parse_debit(text: str, pdf: bytes) -> Nubank:
     if fees:
         txns.append(Transaction(end, "Comisiones cobradas por Nu", -fees))
 
-    return build("debit", "Cuenta Nu (débito)", acct, pdf, start, end, opening, closing, txns)
+    return build("debit", "Cuenta Nu (débito)", pdf, start, end, opening, closing, txns, {"statement_ref": acct})
 
 
 # ------------------------------------------------------------------ credit
 
-def parse_credit(text: str, pdf: bytes) -> Nubank:
+def parse_credit(text: str, pdf: bytes) -> Parsed:
     card = re.search(r"Número de tarjeta:\s*X{4}-X{4}-X{4}-(\d{4})", text).group(1)
     cut = re.search(rf"Fecha de corte:\s+{DATE}", text)
     start = re.search(rf"Periodo:\s+{DATE} al", text) or re.search(rf"{DATE} al \d{{2}} [A-Z]{{3}}", text)
@@ -272,5 +235,5 @@ def parse_credit(text: str, pdf: bytes) -> Nubank:
     msi = summary_amount(text, "Saldo cargos a meses")
     holders = {" ".join(name.split()).casefold() for name in
                re.findall(r"(?m)^\s*Tarjeta titular:[ \t]*([^\r\n]*)$", text)}
-    return build("credit", f"Tarjeta de crédito ••{card}", card, pdf, begin, end, None, regular + msi, txns,
-                 holders.pop() if len(holders) == 1 else "")
+    return build("credit", f"Tarjeta de crédito ••{card}", pdf, begin, end, None, regular + msi, txns,
+                 {"statement_ref": card, "primary_holder": holders.pop() if len(holders) == 1 else ""})

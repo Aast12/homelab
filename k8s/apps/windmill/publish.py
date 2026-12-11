@@ -2,8 +2,8 @@
 
 Creates the homelab workspace and the finance folder, copies every value of the mounted source Secrets but the
 upload token into a secret variable of the folder, publishes every module of f/finance with the ones it imports
-first, keeps the Secret sure-import-token holding a token that can only run f/finance/sure_import, and deletes
-last what no longer belongs: finance scripts that are not published, and the f/banks script, variables and folder.
+first, keeps the Secret holding a token that can only run the entry script f/finance/sure_import, and deletes
+last what does not belong: finance scripts that are not published, and the f/banks script, variables and folder.
 """
 
 import ast
@@ -22,11 +22,14 @@ WORKSPACE = "homelab"
 SOURCES = "/sources"
 MODULES = "/script"
 ENTRY = "f/finance/sure_import"
+ENTRY_FILE = ENTRY.rsplit("/", 1)[1]
 SCOPES = [f"jobs:run:scripts:{ENTRY}"]
 SA = "/var/run/secrets/kubernetes.io/serviceaccount"
 SECRETS = "https://kubernetes.default.svc/api/v1/namespaces/windmill/secrets"
-TOKEN_SECRET = "sure-import-token"
-TOKEN_LABELS = ("nubank-upload", "sure-import")
+TOKEN_SECRET = "sure-upload-token"
+TOKEN_KEY = "WINDMILL_TOKEN"
+TOKEN_LABEL = "sure-upload"
+TOKEN_LABELS = ("nubank-upload", TOKEN_LABEL)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -78,11 +81,11 @@ def set_variable(name: str, value: str) -> None:
 
 
 def imports(code: str) -> list[str]:
-    """The f/finance modules a module imports."""
+    """The f/finance modules a module imports, each by its full module path."""
     names = []
     for node in ast.walk(ast.parse(code)):
         if isinstance(node, ast.ImportFrom):
-            names += [f"f.finance.{a.name}" for a in node.names] if node.module == "f.finance" else [node.module or ""]
+            names.append(node.module or "")
         elif isinstance(node, ast.Import):
             names += [a.name for a in node.names]
     return sorted({n.split(".")[2] for n in names if n.startswith("f.finance.")})
@@ -111,8 +114,8 @@ def read(directory: str, name: str) -> str:
 values = {name.lower(): read(SOURCES, name) for name in sorted(os.listdir(SOURCES))
           if not name.startswith(".") and name != "UPLOAD_TOKEN"}
 modules = {name[:-3]: read(MODULES, name) for name in sorted(os.listdir(MODULES)) if name.endswith(".py")}
-if "sure_import" not in modules:
-    sys.exit("the entry script sure_import.py is missing")
+if ENTRY_FILE not in modules:
+    sys.exit(f"the entry script {ENTRY_FILE}.py is missing")
 
 deadline = time.monotonic() + 900
 while True:
@@ -154,15 +157,15 @@ status, text = kube("GET", "/" + TOKEN_SECRET)
 if status not in (200, 404):
     sys.exit(f"GET secret {TOKEN_SECRET}: HTTP {status} {text[:200]}")
 try:
-    token = base64.b64decode(json.loads(text).get("data", {}).get("WINDMILL_TOKEN", ""), validate=True).decode() if status == 200 else ""
+    token = base64.b64decode(json.loads(text).get("data", {}).get(TOKEN_KEY, ""), validate=True).decode() if status == 200 else ""
 except ValueError:
     token = ""
 if token and can_run_script(token):
     print(f"{TOKEN_SECRET} holds a working token")
 else:
     token = must("POST", "/users/tokens/create", {
-        "label": "sure-import", "workspace_id": WORKSPACE, "scopes": SCOPES, "admin": True})
-    secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": TOKEN_SECRET}, "stringData": {"WINDMILL_TOKEN": token}}
+        "label": TOKEN_LABEL, "workspace_id": WORKSPACE, "scopes": SCOPES, "admin": True})
+    secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": TOKEN_SECRET}, "stringData": {TOKEN_KEY: token}}
     status, text = kube("PATCH", "/" + TOKEN_SECRET, secret) if status == 200 else kube("POST", "", secret)
     if status >= 300:
         sys.exit(f"writing secret {TOKEN_SECRET}: HTTP {status} {text[:200]}")

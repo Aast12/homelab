@@ -5,15 +5,13 @@
 
 import datetime as dt
 import io
-import json
-import os
 import unittest
 import urllib.error
 from decimal import Decimal
 from unittest.mock import patch
 
 from f.finance import sure
-from f.finance.importer import Purchase, Statement, Transaction, Valuation
+from f.finance.records import Purchase, Statement, Transaction, Valuation
 from fake_sure import FakeApi
 
 ACCOUNT = "00000000-0000-4000-8000-0000000000aa"
@@ -112,23 +110,23 @@ class Statements(unittest.TestCase):
         self.assertEqual(api.posts[1], ("PATCH", "/api/v1/account_statements/st1", {
             "expected_account_id": ACCOUNT, "statement": {
                 "period_start_on": "2026-09-01", "period_end_on": "2026-09-30", "closing_balance": "1209.75", "currency": "MXN"}}))
-        self.assertEqual(filed["corrected"], {"start": (None, "2026-09-01"), "end": (None, "2026-09-30"),
-                                              "closing": ("1209.7", "1209.75")})
-        self.assertEqual(filed["read"], {"opening": "1000.0", "closing": "1209.7"})
-        self.assertEqual((filed["read_from"], filed["already_there"]), (["pdf_text"], False))
+        self.assertEqual(filed.corrected, {"start": (None, "2026-09-01"), "end": (None, "2026-09-30"),
+                                           "closing": ("1209.7", "1209.75")})
+        self.assertEqual(filed.read, {"opening": "1000.0", "closing": "1209.7"})
+        self.assertEqual((filed.account, filed.read_from, filed.already_there), (ACCOUNT, ["pdf_text"], False))
 
     def test_nothing_to_correct_writes_nothing_more(self):
         api = FakeApi(read={"period_start_on": "2026-09-01", "period_end_on": "2026-09-30",
                             "opening_balance": "1000", "closing_balance": "1209.75"}, duplicate=True)
         filed = api.file_statement(ACCOUNT, statement())
         self.assertEqual(len(api.posts), 1)
-        self.assertEqual((filed["corrected"], filed["already_there"]), ({}, True))
+        self.assertEqual((filed.corrected, filed.already_there), ({}, True))
 
     def test_an_opening_balance_that_is_left_to_sure_is_not_sent(self):
         api = FakeApi(read={})
         filed = api.file_statement(ACCOUNT, statement(opening=None))
         self.assertNotIn("opening_balance", api.posts[1][2]["statement"])
-        self.assertNotIn("opening", filed["corrected"])
+        self.assertNotIn("opening", filed.corrected)
 
     def test_filing_errors_stop_before_anything_else(self):
         for status in (404, 503):
@@ -144,12 +142,12 @@ class Statements(unittest.TestCase):
             api.file_statement(ACCOUNT, statement())
         self.assertEqual(len(api.posts), 1)
 
-    def test_a_statement_filed_under_another_account_is_refused(self):
-        for account in (None, {"id": "another"}):
-            api = FakeApi(read={"account": account}, duplicate=True)
-            with self.subTest(account=account), self.assertRaisesRegex(sure.Refused, "different or unassigned Sure account"):
-                api.file_statement(ACCOUNT, statement())
-            self.assertEqual(len(api.posts), 1)
+    def test_a_statement_filed_under_another_account_is_reported_and_left_uncorrected(self):
+        for account, owner in ((None, None), ({"id": "another"}, "another")):
+            api = FakeApi(read={"account": account, "period_start_on": None}, duplicate=True)
+            with self.subTest(account=account):
+                filed = api.file_statement(ACCOUNT, statement())
+                self.assertEqual((filed.account, filed.corrected, len(api.posts)), (owner, {}, 1))
 
 
 class Valuations(unittest.TestCase):
@@ -158,19 +156,6 @@ class Valuations(unittest.TestCase):
         api.upsert_valuation(ACCOUNT, Valuation(D(2026, 9, 30), Decimal("1209.75"), "Saldo"))
         self.assertEqual(api.posts, [("POST", "/api/v1/valuations", {"upsert": True, "valuation": {
             "account_id": ACCOUNT, "date": "2026-09-30", "amount": "1209.75", "notes": "Saldo"}})])
-
-
-class Variables(unittest.TestCase):
-    def test_a_variable_is_read_from_the_finance_folder_of_the_workspace(self):
-        seen = []
-
-        def urlopen(request, timeout):
-            seen.append((request.full_url, request.get_header("Authorization"), timeout))
-            return io.BytesIO(json.dumps("the value").encode())
-        env = {"BASE_INTERNAL_URL": "http://wm", "WM_WORKSPACE": "homelab", "WM_TOKEN": "t"}
-        with patch.dict(os.environ, env), patch("urllib.request.urlopen", urlopen):
-            self.assertEqual(sure.variable("briq"), "the value")
-        self.assertEqual(seen, [("http://wm/api/w/homelab/variables/get_value/f/finance/briq", "Bearer t", 10)])
 
 
 if __name__ == "__main__":

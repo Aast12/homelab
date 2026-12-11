@@ -1,18 +1,18 @@
-# The address the Shortcut posts files to; the code is sure_import.py. nubank.lab.alamst.me is the address the Shortcut used before and keeps working.
+# The service the Shortcut posts files to, at both hosts below; the code is sure_upload.py.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: sure-import
+  name: sure-upload
   annotations:
     lab.alamst.me/releases: none
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: sure-import
+      app.kubernetes.io/name: sure-upload
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: sure-import
+        app.kubernetes.io/name: sure-upload
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -20,9 +20,9 @@ spec:
         runAsUser: 10001
         seccompProfile: { type: RuntimeDefault }
       containers:
-        - name: sure-import
+        - name: sure-upload
           image: python:3.13.17-slim
-          command: [python, /app/sure_import.py]
+          command: [python, /app/sure_upload.py]
           env:
             - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
           ports:
@@ -44,7 +44,7 @@ spec:
             - { name: secrets, mountPath: /secrets, readOnly: true }
       volumes:
         - name: app
-          configMap: { name: sure-import }
+          configMap: { name: sure-upload }
         - name: secrets
           projected:
             sources:
@@ -52,23 +52,23 @@ spec:
                   name: nubank-import
                   items: [{ key: UPLOAD_TOKEN, path: UPLOAD_TOKEN }]
               - secret:
-                  name: sure-import-token
+                  name: sure-upload-token
                   items: [{ key: WINDMILL_TOKEN, path: WINDMILL_TOKEN }]
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: sure-import
+  name: sure-upload
 spec:
   selector:
-    app.kubernetes.io/name: sure-import
+    app.kubernetes.io/name: sure-upload
   ports:
     - { name: http, port: 80, targetPort: http }
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: sure-import
+  name: sure-upload
 spec:
   ingressClassName: traefik
   tls:
@@ -81,7 +81,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: sure-import
+                name: sure-upload
                 port:
                   name: http
     - host: import.lab.alamst.me
@@ -91,6 +91,6 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: sure-import
+                name: sure-upload
                 port:
                   name: http

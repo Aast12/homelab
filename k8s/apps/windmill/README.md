@@ -5,8 +5,8 @@ encrypted variables, script versions, queued inputs and run history; it is the o
 `k8s/lab.sh apply windmill` installs it, creates the database password and the `windmill-superadmin`
 Secret once, and runs the `windmill-publish` job, which creates the `homelab` workspace, copies the values of the
 `nubank-import` and `briq-import` Secrets into variables, publishes the scripts of `f/finance` and keeps the Secret
-`sure-import-token`: a token that can only run `f/finance/sure_import` and read its runs, which the `sure-import`
-upload service uses (`kubectl -n windmill logs job/windmill-publish`).
+`sure-upload-token`: a token that can only run `f/finance/sure_import` and read its runs, which the `sure-upload`
+service uses (`kubectl -n windmill logs job/windmill-publish`).
 
 The first dashboard login is `admin@windmill.dev` / `changeme`: replace it.
 

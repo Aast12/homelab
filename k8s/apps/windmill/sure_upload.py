@@ -35,23 +35,23 @@ def windmill(method: str, path: str, deadline: float, body: dict | None = None) 
         return r.read().decode()
 
 
-def upload_from_request(ctype: str, body: bytes) -> tuple[str, bytes]:
-    """The filename (empty when none is given) and bytes of the file in a request."""
+def upload_from_request(ctype: str, body: bytes) -> bytes:
+    """The bytes of the file in a request: the body, or the first part of a form that has a filename (else the first part)."""
     if not ctype.startswith("multipart/form-data"):
-        return "", body
+        return body
     msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(f"Content-Type: {ctype}\r\n\r\n".encode() + body)
     parts = list(msg.iter_parts())
     part = next((p for p in parts if p.get_filename()), parts[0] if parts else None)
     if part is None:
         raise ValueError("no file in the upload")
-    return part.get_filename() or "", part.get_payload(decode=True) or b""
+    return part.get_payload(decode=True) or b""
 
 
-def import_file(filename: str, data: bytes, dry_run: bool, deadline: float) -> tuple[int, str]:
+def import_file(data: bytes, dry_run: bool, deadline: float) -> tuple[int, str]:
     job = ""
     try:
         job = windmill("POST", f"/jobs/run/p/{SCRIPT}", deadline,
-                       {"file": base64.b64encode(data).decode(), "filename": filename, "dry_run": dry_run}).strip()
+                       {"file": base64.b64encode(data).decode(), "dry_run": dry_run}).strip()
         while time.monotonic() < deadline:
             done = json.loads(windmill("GET", f"/jobs_u/completed/get_result_maybe/{job}", deadline))
             if done["completed"]:
@@ -103,16 +103,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             size = 0
         if not 0 < size <= MAX_BYTES:
-            return self.reply(413, "send one file of at most 25 MB")
+            return self.reply(413, "send one file of at most 25 MiB")
         body = self.rfile.read(size)
         if len(body) != size:
             return self.reply(400, "incomplete upload")
         try:
-            filename, data = upload_from_request(self.headers.get("Content-Type", ""), body)
+            data = upload_from_request(self.headers.get("Content-Type", ""), body)
         except ValueError as e:
             return self.reply(422, f"Not imported: {e}")
         dry_run = "dry_run" in urllib.parse.parse_qs(url.query, keep_blank_values=True)
-        self.reply(*import_file(filename, data, dry_run, deadline))
+        self.reply(*import_file(data, dry_run, deadline))
 
 
 if __name__ == "__main__":

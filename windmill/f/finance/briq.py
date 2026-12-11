@@ -15,23 +15,23 @@ import datetime as dt
 import re
 from decimal import Decimal
 
-from f.finance.importer import MONTHS, Parsed, Purchase, Refused, Transaction, money, occurrence_ids, read_csv, spanish_date
+from f.finance.importer import MONTHS, has_header, money, occurrence_ids, read_csv, spanish_date
+from f.finance.records import Parsed, Purchase, Refused, Transaction
 
-MAX_BYTES = 1024 * 1024
 TICKER = "BRIQMX"
 HEADER = ["Fecha", "Descripcion", "Cantidad", "Saldo"]
 DATE = re.compile(rf"([0-9]{{2}}) ({'|'.join(m.lower() for m in MONTHS)}) ([0-9]{{4}})")
 MONEY = re.compile(r"-?[0-9]{1,12}(?:\.[0-9]{1,2})?")
 CAMPAIGN = r"\S(?:.*\S)?"
 
-# description, sign of the amount, what the row is
+# description, sign of the amount, whether the row is an investment in a campaign
 KINDS = [
-    (r"Depósito desde cuenta de banco", 1, "income"),
-    (rf"Pago de interés de {CAMPAIGN}", 1, "income"),
-    (r"Rendimiento generado durante el fondeo de una campaña", 1, "income"),
-    (rf"Retención de ISR de intereses de {CAMPAIGN}", -1, "expense"),
-    (rf"Comisión de Briq\.mx de {CAMPAIGN}", -1, "expense"),
-    (rf"Inversión en campaña {CAMPAIGN}", -1, "investment"),
+    (r"Depósito desde cuenta de banco", 1, False),
+    (rf"Pago de interés de {CAMPAIGN}", 1, False),
+    (r"Rendimiento generado durante el fondeo de una campaña", 1, False),
+    (rf"Retención de ISR de intereses de {CAMPAIGN}", -1, False),
+    (rf"Comisión de Briq\.mx de {CAMPAIGN}", -1, False),
+    (rf"Inversión en campaña {CAMPAIGN}", -1, True),
 ]
 
 
@@ -41,18 +41,14 @@ class Row:
     description: str
     amount: Decimal          # positive = money in
     balance: Decimal
-    kind: str
+    investment: bool
 
     def __str__(self) -> str:
         return f"{self.date} | {self.description} | {self.amount}"
 
 
-def claims(file: bytes, filename: str) -> bool:
-    return file.removeprefix(b"\xef\xbb\xbf").split(b"\n", 1)[0].removesuffix(b"\r") == ",".join(HEADER).encode()
-
-
-def check(parsed: Parsed, setting: dict) -> None:
-    """Nothing in the file says which account it belongs to."""
+def claims(file: bytes) -> bool:
+    return has_header(file, HEADER)
 
 
 def parse_row(n: int, fields: list[str]) -> Row:
@@ -67,15 +63,14 @@ def parse_row(n: int, fields: list[str]) -> Row:
     except ValueError:
         raise Refused(f"Row {n} has an impossible date: {text}") from None
     amount, balance = money(amount), money(balance)
-    kind = next((k for pattern, sign, k in KINDS if re.fullmatch(pattern, description) and amount * sign >= 0), None)
-    if not kind:
-        raise Refused(f"Unknown Briq.mx row type or wrong sign: {date} | {description} | {amount}")
-    return Row(date, description, amount, balance, kind)
+    known = [investment for pattern, sign, investment in KINDS if re.fullmatch(pattern, description) and amount * sign >= 0]
+    row = Row(date, description, amount, balance, any(known))
+    if not known:
+        raise Refused(f"Unknown Briq.mx row type or wrong sign: {row}")
+    return row
 
 
 def parse(file: bytes) -> Parsed:
-    if not file or len(file) > MAX_BYTES:
-        raise Refused("Expected a Briq.mx CSV of at most 1 MiB")
     lines = read_csv(file, HEADER)
     if not lines:
         raise Refused("The file has no rows")
@@ -88,5 +83,5 @@ def parse(file: bytes) -> Parsed:
         "Briq.mx", rows[0].date, rows[-1].date, rows[-1].balance, source="briq", setting="briq",
         account_types=("investment",),
         transactions=[Transaction(r.date, r.description, r.amount, external_id=i)
-                      for r, i in zip(rows, ids) if r.kind != "investment" and r.amount != 0],
-        purchases=[Purchase(r.date, TICKER, -r.amount, Decimal(1)) for r in rows if r.kind == "investment" and r.amount != 0])
+                      for r, i in zip(rows, ids) if not r.investment and r.amount != 0],
+        purchases=[Purchase(r.date, TICKER, -r.amount, Decimal(1)) for r in rows if r.investment and r.amount != 0])

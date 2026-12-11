@@ -16,8 +16,10 @@ import unittest.mock
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from f.finance import importer
+
 spec = importlib.util.spec_from_file_location(
-    "sure_import_service", pathlib.Path(__file__).parents[2] / "k8s/apps/windmill/sure_import.py")
+    "sure_upload_service", pathlib.Path(__file__).parents[2] / "k8s/apps/windmill/sure_upload.py")
 up = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(up)
 
@@ -139,7 +141,7 @@ class Upload(unittest.TestCase):
         self.assertEqual(self.post(), (200, "imported\n"))
         auth = "Bearer " + TOKEN
         self.assertEqual(FakeWindmill.requests, [("POST", SCRIPT, auth), ("GET", POLL, auth), ("GET", POLL, auth)])
-        self.assertEqual(FakeWindmill.submitted, [{"file": base64.b64encode(FILE).decode(), "filename": "", "dry_run": False}])
+        self.assertEqual(FakeWindmill.submitted, [{"file": base64.b64encode(FILE).decode(), "dry_run": False}])
 
     def test_every_kind_of_file_goes_unchanged_to_the_one_script_whatever_its_content_or_content_type(self):
         for body, ctype in ((b"%PDF-1.4 x", "application/pdf"), (b"Fecha,Descripcion\r\n1,2", "text/csv"), (b"\xff\x00\x01", "x/y"),
@@ -148,18 +150,17 @@ class Upload(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.post(body, headers={"Content-Type": ctype}), (200, "imported\n"))
                 self.assertEqual(FakeWindmill.requests[0], ("POST", SCRIPT, "Bearer " + TOKEN))
-                self.assertEqual(FakeWindmill.submitted, [{"file": base64.b64encode(body).decode(), "filename": "", "dry_run": False}])
+                self.assertEqual(FakeWindmill.submitted, [{"file": base64.b64encode(body).decode(), "dry_run": False}])
 
     def multipart(self, *parts):
         return b"".join(b"--b\r\n" + part + b"\r\n" for part in parts) + b"--b--\r\n", {"Content-Type": "multipart/form-data; boundary=b"}
 
-    def test_a_multipart_file_is_found_with_its_bytes_and_its_filename(self):
+    def test_a_multipart_file_is_found_with_its_bytes(self):
         data = "Depósito".encode("cp1252") + b"\r\n"
         form, headers = self.multipart(b'Content-Disposition: form-data; name="note"\r\n\r\nhi',
                                        b'Content-Disposition: form-data; name="file"; filename="briq.csv"\r\n'
                                        b"Content-Type: text/csv\r\n\r\n" + data)
         self.assertEqual(self.post(form, headers=headers)[0], 200)
-        self.assertEqual(FakeWindmill.submitted[0]["filename"], "briq.csv")
         self.assertEqual(base64.b64decode(FakeWindmill.submitted[0]["file"]), data)
 
     def test_the_first_part_with_a_filename_is_the_file(self):
@@ -167,12 +168,12 @@ class Upload(unittest.TestCase):
                                        b'Content-Disposition: form-data; name="b"; filename="one.pdf"\r\n\r\nsecond',
                                        b'Content-Disposition: form-data; name="c"; filename="two.pdf"\r\n\r\nthird')
         self.post(form, headers=headers)
-        self.assertEqual((FakeWindmill.submitted[0]["filename"], base64.b64decode(FakeWindmill.submitted[0]["file"])), ("one.pdf", b"second"))
+        self.assertEqual(base64.b64decode(FakeWindmill.submitted[0]["file"]), b"second")
 
     def test_a_part_without_a_filename_is_the_file_when_none_has_one(self):
         form, headers = self.multipart(b'Content-Disposition: form-data; name="file"\r\n\r\nbody')
         self.post(form, headers=headers)
-        self.assertEqual((FakeWindmill.submitted[0]["filename"], base64.b64decode(FakeWindmill.submitted[0]["file"])), ("", b"body"))
+        self.assertEqual(base64.b64decode(FakeWindmill.submitted[0]["file"]), b"body")
 
     def test_a_multipart_without_a_part_is_refused_before_windmill(self):
         for ctype, body in (("multipart/form-data; boundary=b", b"--b--\r\n"), ("multipart/form-data", b"x")):
@@ -209,11 +210,10 @@ class Upload(unittest.TestCase):
 
     def test_bad_sizes(self):
         for length in ("0", "abc", "-5", str(up.MAX_BYTES + 1)):
-            self.assertEqual(self.post(length=length)[0], 413)
+            self.assertEqual(self.post(length=length), (413, "send one file of at most 25 MiB"))
 
-    def test_the_service_only_caps_the_size_and_reads_no_content(self):
-        self.assertEqual(self.post(b"x" * (2 * 1024 * 1024))[0], 200)
-        self.assertEqual(self.post(b"\xff" * 10)[0], 200)
+    def test_the_size_the_service_accepts_is_the_size_the_importer_accepts(self):
+        self.assertEqual(up.MAX_BYTES, importer.MAX_BYTES)
 
     def test_failed_jobs(self):
         fail = lambda name: {"completed": True, "success": False,

@@ -1,36 +1,21 @@
-"""The only code that talks to Sure and to Windmill's variables.
+"""The Sure client: writes transactions, purchases, filed statements and valuations.
 
-Writes the importer's Transaction, Purchase, Statement and Valuation. Windmill library module, used by f/finance/importer.
+Windmill library module, used by f/finance/importer.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 import urllib.request
 import uuid
 from collections import Counter
 from decimal import Decimal
 
+from f.finance.records import STATEMENT_FIELDS, Filed, Purchase, Statement, Transaction, Valuation
+
 SURE_URL = "http://sure-web.finance.svc.cluster.local"
 CURRENCY = "MXN"
-# What Sure's statement API calls the fields of a statement.
-STATEMENT_FIELDS = {"start": "period_start_on", "end": "period_end_on",
-                    "opening": "opening_balance", "closing": "closing_balance"}
-
-
-class Refused(Exception):
-    """The file or the settings cannot be imported; the message says why."""
-
-
-def variable(name: str) -> str:
-    """The value of the Windmill variable f/finance/<name>."""
-    request = urllib.request.Request(
-        f"{os.environ['BASE_INTERNAL_URL']}/api/w/{os.environ['WM_WORKSPACE']}/variables/get_value/f/finance/{name}",
-        headers={"Authorization": "Bearer " + os.environ["WM_TOKEN"]})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        return json.load(response)
 
 
 def same(field: str, a: str | None, b: str | None) -> bool:
@@ -95,8 +80,11 @@ class Sure:
                 created += 1
         return created, len(purchases) - created
 
-    def file_statement(self, account: str, statement: Statement) -> dict:
-        """File the PDF with Sure, then correct what Sure read from it wrong or left blank with the checked values."""
+    def file_statement(self, account: str, statement: Statement) -> Filed:
+        """File the PDF with Sure, then correct what Sure read from it wrong or left blank with the checked values.
+
+        A statement Sure holds for another account is left as it is; its account is in the result.
+        """
         boundary = uuid.uuid4().hex
         parts = [
             f'--{boundary}\r\nContent-Disposition: form-data; name="account_id"\r\n\r\n{account}\r\n'.encode(),
@@ -109,20 +97,18 @@ class Sure:
         data = res.get("data") or {}
         if not data.get("id"):
             raise RuntimeError("Sure did not return a filed statement ID")
-        if (data.get("account") or {}).get("id") != account:
-            raise Refused("The filed PDF belongs to a different or unassigned Sure account")
-        read = {f: data.get(api) for f, api in STATEMENT_FIELDS.items()}
+        owner = (data.get("account") or {}).get("id")
+        read = {f: data.get(api) for f, (api, _) in STATEMENT_FIELDS.items()}
         ours = {"start": statement.start.isoformat(), "end": statement.end.isoformat(), "closing": str(statement.closing)}
         if statement.opening is not None:
             ours["opening"] = str(statement.opening)
-        fixes = {f: v for f, v in ours.items() if not same(f, read[f], v)}
+        fixes = {f: v for f, v in ours.items() if not same(f, read[f], v)} if owner == account else {}
         if fixes:
             self.call("PATCH", f"/api/v1/account_statements/{data['id']}", {
                 "expected_account_id": account,
-                "statement": {**{STATEMENT_FIELDS[f]: v for f, v in fixes.items()}, "currency": CURRENCY}})
-        return {"already_there": bool((res.get("meta") or {}).get("duplicate")), "read_from": data.get("read_from") or [],
-                "read": {f: v for f, v in read.items() if v is not None},
-                "corrected": {f: (read[f], v) for f, v in fixes.items()}}
+                "statement": {**{STATEMENT_FIELDS[f][0]: v for f, v in fixes.items()}, "currency": CURRENCY}})
+        return Filed(owner, bool((res.get("meta") or {}).get("duplicate")), data.get("read_from") or [],
+                     {f: v for f, v in read.items() if v is not None}, {f: (read[f], v) for f, v in fixes.items()})
 
     def upsert_valuation(self, account: str, valuation: Valuation) -> None:
         self.call("POST", "/api/v1/valuations", {"upsert": True, "valuation": {

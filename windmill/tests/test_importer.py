@@ -4,7 +4,9 @@
 """
 
 import datetime as dt
+import io
 import json
+import os
 import sys
 import types
 import unittest
@@ -12,10 +14,10 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from f.finance import importer, nubank, sure_import
-from f.finance.importer import Parsed, Purchase, Refused, Statement, Transaction, Valuation
+from f.finance.records import Parsed, Purchase, Refused, Statement, Transaction, Valuation
 from fake_sure import FakeApi
-from test_briq import ROWS, export
-from test_nubank import DEBIT
+from test_briq import export
+from test_nubank import CREDIT, DEBIT
 
 ACCOUNT = "00000000-0000-4000-8000-0000000000aa"
 D = dt.date
@@ -30,18 +32,17 @@ def parsed(**kw):
     return Parsed(**{**values, **kw})
 
 
-def source(wanted, claims=True, check=None):
+def source(wanted, claims=True):
     """A source that claims everything (or nothing) and parses to `wanted`."""
-    return types.SimpleNamespace(
-        claims=lambda file, filename: claims, parse=lambda file: wanted, check=check or (lambda p, s: None))
+    return types.SimpleNamespace(claims=lambda file: claims, parse=lambda file: wanted)
 
 
-def run(file=b"data", sources=None, api=None, setting=None, dry_run=False, filename="f.txt"):
+def run(file=b"data", sources=None, api=None, setting=None, dry_run=False, name="acme"):
     api = api or FakeApi("depository")
-    variables = {"acme": json.dumps({"sure_account_id": ACCOUNT}) if setting is None else setting, "sure_api_key": "key"}
+    variables = {name: json.dumps({"sure_account_id": ACCOUNT}) if setting is None else setting, "sure_api_key": "key"}
     with patch.object(importer, "variable", side_effect=variables.__getitem__) as read, \
             patch.object(importer, "Sure", return_value=api) as client:
-        out = importer.run(file, filename, dry_run, sources if sources is not None else (source(parsed()),))
+        out = importer.run(file, dry_run, sources if sources is not None else (source(parsed()),))
     return out, api, read, client
 
 
@@ -57,19 +58,27 @@ class Detection(unittest.TestCase):
             run(sources=(source(parsed()), source(parsed())))
 
     def test_exactly_one_claiming_source_parses_and_the_others_are_not_asked_to_parse(self):
-        other = types.SimpleNamespace(claims=lambda f, n: False, parse=lambda f: 1 / 0, check=lambda p, s: 1 / 0)
+        other = types.SimpleNamespace(claims=lambda f: False, parse=lambda f: 1 / 0)
         out, *_ = run(sources=(other, source(parsed(label="Chosen"))))
         self.assertTrue(out.startswith("Chosen, "))
 
-    def test_the_claim_sees_the_bytes_and_the_filename(self):
+    def test_the_claim_sees_the_bytes(self):
         seen = []
-        claiming = types.SimpleNamespace(claims=lambda f, n: seen.append((f, n)) or True, parse=lambda f: parsed(),
-                                         check=lambda p, s: None)
-        run(b"abc", sources=(claiming,), filename="x.csv", dry_run=True)
-        self.assertEqual(seen, [(b"abc", "x.csv")])
+        claiming = types.SimpleNamespace(claims=lambda f: seen.append(f) or True, parse=lambda f: parsed())
+        run(b"abc", sources=(claiming,), dry_run=True)
+        self.assertEqual(seen, [b"abc"])
+
+    def test_a_file_over_the_limit_is_refused_before_any_source_sees_it(self):
+        asked = []
+        spy = types.SimpleNamespace(claims=lambda f: asked.append(f) or True, parse=lambda f: parsed())
+        with self.assertRaisesRegex(Refused, "at most 25 MiB"):
+            run(b"x" * (importer.MAX_BYTES + 1), sources=(spy,))
+        self.assertEqual(asked, [])
+        run(b"x" * importer.MAX_BYTES, sources=(spy,), dry_run=True)
+        self.assertEqual(len(asked), 1)
 
     def test_a_refusal_by_a_source_while_claiming_or_parsing_is_not_hidden(self):
-        raising = types.SimpleNamespace(claims=lambda f, n: True, parse=lambda f: (_ for _ in ()).throw(Refused("bad file")))
+        raising = types.SimpleNamespace(claims=lambda f: True, parse=lambda f: (_ for _ in ()).throw(Refused("bad file")))
         with self.assertRaisesRegex(Refused, "bad file"):
             run(sources=(raising,))
 
@@ -95,13 +104,25 @@ class Helpers(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "not valid CSV"):
             importer.read_csv(b'a,b\n"x"y,1\n', ["a", "b"])
 
+    def test_a_csv_is_claimed_by_its_first_record_whatever_its_quoting_line_ending_or_encoding(self):
+        for data in (b"a,b\n1,2", b"a,b\r\n", b"a,b\r", b"a,b", b'"a","b"\n', b"\xef\xbb\xbfa,b\n"):
+            with self.subTest(data=data):
+                self.assertTrue(importer.has_header(data, ["a", "b"]))
+        self.assertTrue(importer.has_header("á,b\n".encode("cp1252"), ["á", "b"]))
+
+    def test_anything_else_has_no_header_and_does_not_raise(self):
+        for data in (b"", b"hello", b"\x81", b"%PDF-1.4\x81\x00", b"a,b,c\n", b"b,a\n", b" a,b\n", b"\na,b\n", b'"a"x,b\n',
+                     b"\xef\xbb\xbf\xef\xbb\xbfa,b\n", b"x" * 200_000 + b",b\n"):
+            with self.subTest(data=data[:20]):
+                self.assertFalse(importer.has_header(data, ["a", "b"]))
+
     def test_spanish_dates_in_any_case(self):
         for number, month in enumerate("ene feb mar abr may jun jul ago sep oct nov dic".split(), start=1):
             for spelling in (month, month.upper(), month.title()):
                 self.assertEqual(importer.spanish_date("07", spelling, "2026"), D(2026, number, 7))
 
-    def test_a_date_that_does_not_exist_is_a_value_error(self):
-        for day, month in (("31", "feb"), ("00", "ene"), ("32", "dic")):
+    def test_a_date_that_does_not_exist_or_a_month_that_is_unknown_is_a_value_error(self):
+        for day, month in (("31", "feb"), ("00", "ene"), ("32", "dic"), ("07", "dec"), ("07", ""), ("07", "sept")):
             with self.assertRaises(ValueError):
                 importer.spanish_date(day, month, "2026")
 
@@ -109,6 +130,22 @@ class Helpers(unittest.TestCase):
         for text, value in (("$1,209.75", "1209.75"), (" 5 ", "5.00"), ("0.5", "0.50"), ("-4.5", "-4.50"), ("234.80", "234.80")):
             self.assertEqual(importer.money(text), Decimal(value))
             self.assertEqual(importer.money(text).as_tuple().exponent, -2)
+
+    def test_text_that_is_not_an_amount_is_refused(self):
+        for text in ("", "abc", "NaN", "Infinity", "-Infinity", "1e999999", "1.2.3", "$"):
+            with self.subTest(text=text), self.assertRaisesRegex(Refused, "not an amount"):
+                importer.money(text)
+
+    def test_a_variable_is_read_from_the_finance_folder_of_the_workspace(self):
+        seen = []
+
+        def urlopen(request, timeout):
+            seen.append((request.full_url, request.get_header("Authorization"), timeout))
+            return io.BytesIO(json.dumps("the value").encode())
+        env = {"BASE_INTERNAL_URL": "http://wm", "WM_WORKSPACE": "homelab", "WM_TOKEN": "t"}
+        with patch.dict(os.environ, env), patch("urllib.request.urlopen", urlopen):
+            self.assertEqual(importer.variable("briq"), "the value")
+        self.assertEqual(seen, [("http://wm/api/w/homelab/variables/get_value/f/finance/briq", "Bearer t", 10)])
 
     def test_ids_are_stable_distinct_and_carry_the_prefix(self):
         keys = [("a", 1), ("b", 1), ("a", 1), ("a", 1)]
@@ -136,7 +173,7 @@ class Dry(unittest.TestCase):
         client.assert_not_called()
 
     def test_a_dry_run_still_parses_and_so_refuses_a_bad_file(self):
-        raising = types.SimpleNamespace(claims=lambda f, n: True, parse=lambda f: (_ for _ in ()).throw(Refused("bad file")))
+        raising = types.SimpleNamespace(claims=lambda f: True, parse=lambda f: (_ for _ in ()).throw(Refused("bad file")))
         with self.assertRaisesRegex(Refused, "bad file"):
             run(sources=(raising,), dry_run=True)
 
@@ -181,6 +218,13 @@ class Write(unittest.TestCase):
         self.assertEqual(out.splitlines()[4], "Estado de cuenta en Sure: ya estaba")
         self.assertEqual(out.splitlines()[-1], "Corregido con lo nuestro: nada")
 
+    def test_a_statement_filed_under_another_account_is_refused_before_anything_else_is_written(self):
+        for account in (None, {"id": "another"}):
+            api = FakeApi("depository", read={"account": account}, duplicate=True)
+            with self.subTest(account=account), self.assertRaisesRegex(Refused, "The filed PDF belongs to a different or unassigned Sure account"):
+                run(sources=(source(parsed(**self.full)),), api=api)
+            self.assertEqual(api.paths(), ["/api/v1/account_statements"])
+
     def test_a_source_with_no_purchases_statement_or_valuation_writes_only_transactions(self):
         out, api, *_ = run()
         self.assertEqual(api.paths(), ["/api/v1/transactions"] * 2)
@@ -197,6 +241,14 @@ class Guards(unittest.TestCase):
                     run(api=api)
                 self.assertEqual((api.posts, api.gets), ([], [f"/api/v1/accounts/{ACCOUNT}"]))
 
+    def test_a_source_that_names_no_account_types_goes_into_any_account_without_a_lookup(self):
+        for kind in ("other_asset", "depository", None):
+            with self.subTest(kind=kind):
+                api = FakeApi(kind)
+                out, *_ = run(sources=(source(parsed(account_types=())),), api=api)
+                self.assertIn("Movimientos: 2 nuevos", out)
+                self.assertEqual(api.gets, [])
+
     def test_any_of_the_allowed_types_will_do(self):
         out, *_ = run(sources=(source(parsed(account_types=("depository", "credit_card"))),), api=FakeApi("credit_card"))
         self.assertIn("Movimientos: 2 nuevos", out)
@@ -210,13 +262,32 @@ class Guards(unittest.TestCase):
                     run(api=api, setting=value)
                 self.assertEqual((api.posts, api.gets), ([], []))
 
-    def test_the_sources_own_check_of_the_setting_runs_before_the_account_is_looked_up(self):
-        def check(p, setting):
-            raise Refused(f"does not match {setting['sure_account_id']}")
-        api = FakeApi("depository")
-        with self.assertRaisesRegex(Refused, f"does not match {ACCOUNT}"):
-            run(sources=(source(parsed(), check=check),), api=api)
-        self.assertEqual((api.posts, api.gets), ([], []))
+    def setting(self, **values):
+        return json.dumps({"sure_account_id": ACCOUNT, **values})
+
+    def test_what_the_file_expects_matches_the_setting_whatever_the_case_or_spacing(self):
+        expects = {"ref": "ab 12", "holder": "Ana  Ejemplo"}
+        out, *_ = run(sources=(source(parsed(expects=expects)),), setting=self.setting(ref="  AB \t 12\n", holder="ana ejemplo"))
+        self.assertIn("Movimientos: 2 nuevos", out)
+
+    def test_a_value_that_differs_is_missing_or_not_text_is_refused_before_the_account_is_looked_up(self):
+        for values in ({"ref": "ab 13"}, {"ref": "ab"}, {"ref": ""}, {"ref": None}, {"ref": 12}, {"ref": ["ab 12"]}, {}):
+            with self.subTest(values=values):
+                api = FakeApi("depository")
+                with self.assertRaisesRegex(Refused, "The file does not match ref in the setting acme"):
+                    run(sources=(source(parsed(expects={"ref": "ab 12"})),), api=api, setting=self.setting(**values))
+                self.assertEqual((api.posts, api.gets), ([], []))
+
+    def test_every_expected_value_must_match(self):
+        with self.assertRaisesRegex(Refused, "does not match holder"):
+            run(sources=(source(parsed(expects={"ref": "1", "holder": "ana"})),), setting=self.setting(ref="1", holder="otra"))
+
+    def test_an_empty_expected_value_never_matches(self):
+        for got in ("", " ", None):
+            with self.subTest(got=got), self.assertRaisesRegex(Refused, "does not match holder"):
+                run(sources=(source(parsed(expects={"holder": ""})),), setting=self.setting(holder=got))
+        with self.assertRaisesRegex(Refused, "does not match holder"):
+            run(sources=(source(parsed(expects={"holder": ""})),), setting=self.setting())
 
     def test_a_failure_part_way_leaves_the_rest_to_a_second_send(self):
         full = dict(purchases=[Purchase(D(2026, 11, 2), "ACME", Decimal("5.00"), Decimal(1)),
@@ -233,7 +304,7 @@ class Guards(unittest.TestCase):
 class RegisteredSources(unittest.TestCase):
     def test_every_registered_source_offers_what_the_pipeline_calls(self):
         for module in sure_import.SOURCES:
-            for name in ("claims", "parse", "check"):
+            for name in ("claims", "parse"):
                 self.assertTrue(callable(getattr(module, name)), (module.__name__, name))
 
     def send(self, data, **kw):
@@ -244,8 +315,8 @@ class RegisteredSources(unittest.TestCase):
         api = FakeApi("investment")
         with patch.object(importer, "variable", side_effect={"briq": setting, "sure_api_key": "k"}.__getitem__), \
                 patch.object(importer, "Sure", return_value=api):
-            first = importer.run(export(), "briq.csv", False, sure_import.SOURCES)
-            again = importer.run(export(), "briq.csv", False, sure_import.SOURCES)
+            first = importer.run(export(), False, sure_import.SOURCES)
+            again = importer.run(export(), False, sure_import.SOURCES)
         self.assertEqual(first.splitlines(), [
             "Briq.mx, 2026-11-02 a 2026-11-20", "Saldo: $123.50", "Movimientos: 5 nuevos, 0 ya estaban", "Inversiones: 2 nuevas, 0 ya estaban"])
         self.assertEqual(again.splitlines()[2:], ["Movimientos: 0 nuevos, 5 ya estaban", "Inversiones: 0 nuevas, 2 ya estaban"])
@@ -257,7 +328,7 @@ class RegisteredSources(unittest.TestCase):
         with patch.object(nubank, "pdf_text", return_value=DEBIT), \
                 patch.object(importer, "variable", side_effect={"nubank_debit": setting, "sure_api_key": "k"}.__getitem__), \
                 patch.object(importer, "Sure", return_value=api):
-            out = importer.run(b"%PDF-1.4 x", "s.pdf", False, sure_import.SOURCES)
+            out = importer.run(b"%PDF-1.4 x", False, sure_import.SOURCES)
         self.assertEqual(api.paths()[0], "/api/v1/account_statements")
         self.assertEqual(api.paths()[-1], "/api/v1/valuations")
         self.assertEqual(api.paths().count("/api/v1/transactions"), 4)
@@ -270,7 +341,7 @@ class RegisteredSources(unittest.TestCase):
         with patch.object(nubank, "pdf_text", return_value=DEBIT), \
                 patch.object(importer, "variable", side_effect=variables.__getitem__) as read, \
                 patch.object(importer, "Sure", return_value=api):
-            importer.run(b"%PDF-1.4 x", "s.pdf", False, sure_import.SOURCES)
+            importer.run(b"%PDF-1.4 x", False, sure_import.SOURCES)
         self.assertNotIn("briq", [c.args[0] for c in read.call_args_list])
 
     def test_files_no_source_claims_are_refused_as_having_no_importer(self):
@@ -287,17 +358,38 @@ class RegisteredSources(unittest.TestCase):
 
         def reader(_):
             raise errors.PyPdfError("Stream has ended unexpectedly")
-        nubank.pdf_text.cache_clear()
+        importer.pdf_text.cache_clear()
         with patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(errors=errors, PdfReader=reader)}), \
                 self.assertRaisesRegex(Refused, "not a readable PDF"):
             self.send(b"%PDF-1.4 x")
 
-    def test_a_briq_file_that_does_not_add_up_is_refused_and_writes_nothing(self):
-        wrong = [r.replace(",130.00", ",130.01") for r in ROWS]
-        api = FakeApi("investment")
-        with self.assertRaisesRegex(Refused, "does not add up"):
-            self.send(export(wrong), api=api, setting=json.dumps({"sure_account_id": ACCOUNT}))
+    def test_nubank_goes_into_an_account_of_any_type_and_briq_only_into_an_investment_account(self):
+        nubank_setting = json.dumps({"sure_account_id": ACCOUNT, "statement_ref": "00011112222"})
+        for kind in ("other_asset", "depository", "credit_card"):
+            with self.subTest(kind=kind), patch.object(nubank, "pdf_text", return_value=DEBIT):
+                out, api, *_ = run(b"%PDF-1.4 x", sources=sure_import.SOURCES, api=FakeApi(kind, read={}),
+                                   setting=nubank_setting, name="nubank_debit")
+                self.assertIn("Cuenta Nu (débito)", out)
+                self.assertNotIn(f"/api/v1/accounts/{ACCOUNT}", api.gets)
+        api = FakeApi("other_asset")
+        with self.assertRaisesRegex(Refused, "type other_asset; it must be investment"):
+            run(export(), sources=sure_import.SOURCES, api=api, name="briq")
         self.assertEqual(api.posts, [])
+
+    def test_a_nubank_statement_of_another_account_or_a_credit_card_without_one_holder_is_refused_and_writes_nothing(self):
+        two = CREDIT.replace("Tarjeta titular: Ana Ejemplo", "Tarjeta titular: Ana Ejemplo\n                     Tarjeta titular: Otra Persona")
+        for text, name, values in (
+                (DEBIT, "nubank_debit", {"statement_ref": "9999"}), (DEBIT, "nubank_debit", {}),
+                (CREDIT, "nubank_credit", {"statement_ref": "1234", "primary_holder": "Another Person"}),
+                (CREDIT, "nubank_credit", {"statement_ref": "1234"}),
+                (two, "nubank_credit", {"statement_ref": "1234", "primary_holder": ""}),
+                (two, "nubank_credit", {"statement_ref": "1234", "primary_holder": "Ana Ejemplo"})):
+            with self.subTest(name=name, values=values), patch.object(nubank, "pdf_text", return_value=text):
+                api = FakeApi("depository", read={})
+                with self.assertRaisesRegex(Refused, "The file does not match"):
+                    run(b"%PDF-1.4 x", sources=sure_import.SOURCES, api=api, name=name,
+                        setting=json.dumps({"sure_account_id": ACCOUNT, **values}))
+                self.assertEqual((api.posts, api.gets), ([], []))
 
 
 if __name__ == "__main__":

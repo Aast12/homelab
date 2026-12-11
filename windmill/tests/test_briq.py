@@ -7,7 +7,7 @@ import unittest
 from decimal import Decimal
 
 from f.finance import briq
-from f.finance.importer import Refused
+from f.finance.records import Refused
 
 HEADER = "Fecha,Descripcion,Cantidad,Saldo"
 ROWS = [  # oldest first
@@ -27,13 +27,12 @@ def export(rows=ROWS, header=HEADER, eol="\n", encoding="utf-8") -> bytes:
 
 
 class Claims(unittest.TestCase):
-    def test_a_file_whose_first_line_is_the_briq_header_is_claimed_whatever_its_name_encoding_or_line_endings(self):
+    def test_a_file_whose_first_record_is_the_briq_header_is_claimed_whatever_its_encoding_or_line_endings(self):
         csv = export()
         for data in (csv, csv.replace(b"\n", b"\r\n"), b"\xef\xbb\xbf" + csv, csv.replace(b"\n", b"\r\n", 1),
-                     HEADER.encode(), export(encoding="cp1252")):
-            for filename in ("", "briq.csv", "statement.pdf"):
-                with self.subTest(data=data[:40], filename=filename):
-                    self.assertTrue(briq.claims(data, filename))
+                     HEADER.encode(), export(encoding="cp1252"), b'"Fecha","Descripcion","Cantidad","Saldo"\n'):
+            with self.subTest(data=data[:40]):
+                self.assertTrue(briq.claims(data))
 
     def test_any_other_file_is_not_claimed(self):
         header = HEADER.encode()
@@ -42,7 +41,7 @@ class Claims(unittest.TestCase):
                      b"\xef\xbb\xbf\xef\xbb\xbf" + export(), b"Fecha,Descripcion,Cantidad\n", b"id," + header + b"\n",
                      b"Fecha;Descripcion;Cantidad;Saldo\n", b"1\n" + export(), b"\xff" + export()):
             with self.subTest(data=data[:40]):
-                self.assertFalse(briq.claims(data, "briq.csv"))
+                self.assertFalse(briq.claims(data))
 
 
 class Parse(unittest.TestCase):
@@ -50,7 +49,7 @@ class Parse(unittest.TestCase):
         parsed = briq.parse(export())
         self.assertEqual((parsed.label, str(parsed.start), str(parsed.end), parsed.balance),
                          ("Briq.mx", "2026-11-02", "2026-11-20", Decimal("123.50")))
-        self.assertEqual((parsed.source, parsed.setting, parsed.account_types), ("briq", "briq", ("investment",)))
+        self.assertEqual((parsed.source, parsed.setting, parsed.account_types, parsed.expects), ("briq", "briq", ("investment",), {}))
         self.assertEqual((parsed.statement, parsed.valuation), (None, None))
 
     def test_cash_rows_are_transactions_with_their_signed_amounts_oldest_first(self):
@@ -66,14 +65,10 @@ class Parse(unittest.TestCase):
         self.assertEqual([(str(p.date), p.ticker, p.quantity, p.price) for p in briq.parse(export()).purchases], [
             ("2026-11-02", "BRIQMX", Decimal("2.00"), Decimal(1)), ("2026-11-05", "BRIQMX", Decimal("4900.00"), Decimal(1))])
 
-    def test_utf8_with_bom_utf8_and_windows_1252_read_the_same(self):
-        def read(data):
-            return [(t.date, t.name, t.amount, t.external_id) for t in briq.parse(data).transactions]
-        expected = read(export())
-        for encoding in ("utf-8", "utf-8-sig", "cp1252"):
-            for eol in ("\n", "\r\n"):
-                with self.subTest(encoding=encoding, eol=eol):
-                    self.assertEqual(read(export(eol=eol, encoding=encoding)), expected)
+    def test_a_windows_1252_file_is_claimed_and_read_like_a_utf_8_one(self):
+        data = export(eol="\r\n", encoding="cp1252")
+        self.assertTrue(briq.claims(data))
+        self.assertEqual(briq.parse(data), briq.parse(export()))
 
     def test_amounts_may_have_one_or_two_decimals_or_none(self):
         parsed = briq.parse(export([
@@ -91,18 +86,6 @@ class Parse(unittest.TestCase):
         parsed = briq.parse(export(rows))
         self.assertEqual([t.name for t in parsed.transactions], ["Depósito desde cuenta de banco"])
         self.assertEqual(parsed.purchases, [])
-
-    def test_every_month_abbreviation(self):
-        for number, month in enumerate("ene feb mar abr may jun jul ago sep oct nov dic".split(), start=1):
-            row = f"01 {month} 2026,Depósito desde cuenta de banco,1.00,1.00"
-            self.assertEqual(briq.parse(export([row])).transactions[0].date.month, number)
-
-    def test_quoted_fields_with_commas_are_one_field(self):
-        row = '01 dic 2026,"Pago de interés de Casa, Campaña 3",1.00,1.00'
-        self.assertEqual(briq.parse(export([row])).transactions[0].name, "Pago de interés de Casa, Campaña 3")
-
-    def test_there_is_nothing_to_check_the_account_against(self):
-        self.assertIsNone(briq.check(briq.parse(export()), {"sure_account_id": "x"}))
 
 
 class Refusals(unittest.TestCase):
@@ -156,29 +139,14 @@ class Refusals(unittest.TestCase):
                         f"02 dic 2026,{description},{amount},{balance:.2f}"]
                 self.refused(export(rows), "Unknown Briq.mx row type or wrong sign")
 
-    def test_the_header_must_be_exact(self):
-        for header in ("fecha,descripcion,cantidad,saldo", "Fecha,Descripción,Cantidad,Saldo",
-                       "Fecha,Descripcion,Cantidad", "Fecha,Descripcion,Cantidad,Saldo,Otra",
-                       "Descripcion,Fecha,Cantidad,Saldo", "Fecha, Descripcion,Cantidad,Saldo",
-                       "Fecha;Descripcion;Cantidad;Saldo", ""):
+    def test_the_header_must_be_the_briq_one(self):
+        for header in ("fecha,descripcion,cantidad,saldo", "Fecha,Descripcion,Cantidad", "Descripcion,Fecha,Cantidad,Saldo"):
             with self.subTest(header=header):
-                self.refused(export(header=header), "Expected the header")
+                self.refused(export(header=header), "Expected the header Fecha,Descripcion,Cantidad,Saldo")
 
-    def test_the_first_row_is_the_header_only(self):
-        self.refused(("\n" + export().decode()).encode(), "Expected the header")
-        self.refused(b"\xef\xbb\xbf\xef\xbb\xbf" + export(), "Expected the header")
-
-    def test_empty_header_only_and_oversized_files(self):
-        self.refused(b"", "at most 1 MiB")
-        self.refused(b"\xef\xbb\xbf", "Expected the header")
+    def test_a_file_with_no_rows_is_refused(self):
+        self.refused(b"", "Expected the header")
         self.refused(export([]), "no rows")
-        self.refused(b"x" * (briq.MAX_BYTES + 1), "at most 1 MiB")
-        padded = export(ROWS[:1]) + b" " * (briq.MAX_BYTES - len(export(ROWS[:1])) + 1)
-        self.refused(padded, "at most 1 MiB")
-
-    def test_bytes_that_are_not_text_are_refused(self):
-        self.refused(export() + b"\x81", "not UTF-8 or Windows-1252")
-        self.refused(b"\xff\xfe" + export().decode().encode("utf-16-le"), "not UTF-8 or Windows-1252|Expected the header|not valid CSV")
 
     def test_rows_must_have_exactly_four_fields(self):
         for row in ("01 dic 2026,Depósito desde cuenta de banco,1.00",
@@ -214,9 +182,6 @@ class Refusals(unittest.TestCase):
                 row = f'01 dic 2026,"Pago de interés de {tail}",1.00,1.00'
                 self.refused(export([row]), "not a valid Briq.mx row|Unknown Briq.mx row type|not valid CSV")
 
-    def test_broken_csv_quoting_is_refused(self):
-        self.refused(export(['01 dic 2026,"Depósito desde cuenta de banco"x,1.00,1.00']), "not valid CSV")
-
 
 class Ids(unittest.TestCase):
     def ids(self, rows):
@@ -233,7 +198,7 @@ class Ids(unittest.TestCase):
         short = [r.replace("5000.00,5000.00", "5000,5000.0") for r in ROWS]
         self.assertEqual(sorted(self.ids(short).values()), sorted(self.ids(ROWS).values()))
 
-    def test_a_row_inserted_anywhere_in_a_later_download_keeps_every_earlier_id(self):
+    def test_a_row_inserted_anywhere_in_a_later_download_keeps_every_id_it_had(self):
         inserted = ROWS[:5] + ["20 nov 2026,Depósito desde cuenta de banco,10.00,140.00",
                                "20 nov 2026,Retención de ISR de intereses de Casa Ejemplo - Campaña 7,-6.00,134.00",
                                "20 nov 2026,Comisión de Briq.mx de Casa Ejemplo - Campaña 7,-0.50,133.50"]
@@ -257,8 +222,6 @@ class Ids(unittest.TestCase):
         later = twin + ["02 dic 2026,Inversión en campaña Casa Ejemplo,-100.00,0.00",
                         "02 dic 2026,Depósito desde cuenta de banco,100.00,100.00"]
         self.assertEqual([t.external_id for t in briq.parse(export(later)).transactions][:2], before)
-
-
 
 
 if __name__ == "__main__":

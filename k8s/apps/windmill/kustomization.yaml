@@ -5,11 +5,11 @@ resources:
   - postgres.yaml
   - helmchart.yaml
   - publish.yaml
-  - sure-import.yaml
+  - sure-upload.yaml
   - ../../../windmill
   - infisical-secret.yaml
 configMapGenerator:
   - name: windmill-publish
     files: [publish.py]
-  - name: sure-import
-    files: [sure_import.py]
+  - name: sure-upload
+    files: [sure_upload.py]
