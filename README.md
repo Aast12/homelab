@@ -353,11 +353,11 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
    `secrets.env`. In Infisical ([4](#4-secrets-in-infisical)) create the folder `/arr` in `prod` and
    copy the CURRENT values from `k8s/apps/arr/secrets.env` into it exactly: `WIREGUARD_PRIVATE_KEY`,
    and `SERVER_COUNTRIES` and the `USENET_*` ones if set. Never generate a new WireGuard key.
-4. Keep a copy of `secrets.env` outside the repo until step 6 passes, then delete from `secrets.env` the old keys
-   `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY` and the subtitle settings
-   (they are not read) and the lines you copied to Infisical. The apply in the next step changes the
-   `arr` Secret, so it restarts Prowlarr, HolyArrs and the downloads Pod once: the VPN reconnects and
-   downloads pause and resume.
+4. Save a copy of `secrets.env` outside the repo (step 7 deletes it), then delete from
+   `secrets.env` the old keys `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY`
+   and the subtitle settings (they are not read) and the lines you copied to Infisical. The apply in
+   the next step changes the `arr` Secret, so it restarts Prowlarr, HolyArrs and the downloads Pod
+   once: the VPN reconnects and downloads pause and resume.
 
    ```bash
    install -m 600 k8s/apps/arr/secrets.env ~/arr-secrets.env.before-holyarrs
