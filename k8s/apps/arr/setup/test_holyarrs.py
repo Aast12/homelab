@@ -297,6 +297,7 @@ class HolyArrsSetup(unittest.TestCase):
     def setUp(self):
         self.fake = self.server.fake
         self.fake.reset()
+        self.sleep = lambda seconds: None
 
     def run_job(self, **env):
         values = {"ADMIN_USER": "admin", "ADMIN_PASSWORD": PASSWORD, "PROWLARR_API_KEY": PROWLARR_KEY,
@@ -309,7 +310,7 @@ class HolyArrsSetup(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("holyarrs_setup", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         out = io.StringIO()
-        with patch.dict(os.environ, values), contextlib.redirect_stdout(out):
+        with patch.dict(os.environ, values), patch("time.sleep", self.sleep), contextlib.redirect_stdout(out):
             spec.loader.exec_module(module)
             try:
                 module.main()
@@ -445,6 +446,19 @@ class HolyArrsSetup(unittest.TestCase):
         module, code, out = self.run_job()
         self.assertIn("NZBGet refuses the ADMIN_USER sign-in", code)
         self.assertEqual(len(self.fake.bridges) + len(self.fake.servers), 2)
+
+    def test_a_downloader_that_is_still_restarting_is_tested_again_before_the_job_fails(self):
+        self.fake.tests_ok["nzbget"] = False
+        slept = []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            self.fake.tests_ok["nzbget"] = len(slept) >= 3
+
+        self.sleep = sleep
+        module, code, out = self.run_job()
+        self.assertIsNone(code, out)
+        self.assertEqual(len(slept), 3)
 
     def test_a_folder_of_the_wrong_kind_is_reported_and_the_others_are_added(self):
         self.fake.folders.append({"id": 1, "kind": "music", "path": "/data/media/movies/"})
