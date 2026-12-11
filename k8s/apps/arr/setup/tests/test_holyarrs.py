@@ -1,6 +1,6 @@
 """The HolyArrs setup job against a stand-in for HolyArrs, Jellyfin and Prowlarr.
 
-    python3 -m unittest discover -s k8s/apps/arr/setup
+    python3 -m unittest discover -s k8s/apps/arr/setup/tests
 
 Run from the repository root.
 """
@@ -18,7 +18,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-SCRIPT = pathlib.Path(__file__).parents[2] / "k8s/apps/arr/setup/holyarrs.py"
+SCRIPT = pathlib.Path(__file__).parents[1] / "holyarrs.py"
 KEY = "hak_" + "A" * 43
 PASSWORD = "pass word"
 PROWLARR_KEY = "p" * 32

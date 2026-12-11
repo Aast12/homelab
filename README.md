@@ -305,7 +305,7 @@ shows both as Working, **Settings > Sources** has the Prowlarr link, and **Setti
 shows Jellyfin as working after **Test**.
 
 The Job's tests run from the repository root with
-`python3 -m unittest discover -s k8s/apps/arr/setup`.
+`python3 -m unittest discover -s k8s/apps/arr/setup/tests`.
 
 Changing the password: `ADMIN_PASSWORD` needs at least 8 characters for HolyArrs. HolyArrs keeps the
 owner password it was first started with, so changing it in `secrets.env` does not change it there.
