@@ -151,8 +151,6 @@ spec:
               valueFrom: { secretKeyRef: { name: arr, key: HOLYARRS_API_KEY } }
             - name: USENET_HOST
               valueFrom: { secretKeyRef: { name: arr, key: USENET_HOST, optional: true } }
-            - name: USENET_NAME
-              valueFrom: { secretKeyRef: { name: arr, key: USENET_NAME, optional: true } }
             - name: USENET_PORT
               valueFrom: { secretKeyRef: { name: arr, key: USENET_PORT, optional: true } }
             - name: USENET_SSL

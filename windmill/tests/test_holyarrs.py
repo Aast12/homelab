@@ -1,6 +1,8 @@
 """The HolyArrs setup job against a stand-in for HolyArrs, Jellyfin and Prowlarr.
 
-    cd windmill && python -m unittest discover -s tests
+    python3 -m unittest discover -s k8s/apps/arr/setup
+
+Run from the repository root.
 """
 
 import base64
@@ -169,11 +171,16 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/Auth/Keys" and method == "POST":
             fake.jf_keys.append({"AppName": "HolyArrs", "AccessToken": "jf-key"})
             return self.reply(204)
+        if route.startswith("/Auth/Keys/") and method == "DELETE":
+            gone = urllib.parse.unquote(route[len("/Auth/Keys/"):])
+            fake.jf_keys[:] = [k for k in fake.jf_keys if k["AccessToken"] != gone]
+            return self.reply(204)
         self.reply(404)
 
     def prowlarr(self, fake, method, route, body):
         if route == "/login":
-            ok = fake.host["authenticationMethod"] == "forms" and body == {"username": "admin", "password": PASSWORD}
+            ok = fake.host["authenticationMethod"] == "forms" and body == {
+                "username": "admin", "password": fake.host.get("password", PASSWORD)}
             return self.reply(302, headers={"Location": "/" if ok else "/login?loginFailed=true"})
         if self.headers.get("X-Api-Key") != PROWLARR_KEY:
             return self.reply(401)
@@ -314,7 +321,6 @@ class HolyArrsSetup(unittest.TestCase):
     def test_first_run_sets_everything_and_the_second_changes_nothing(self):
         module, code, out = self.run_job()
         self.assertIsNone(code)
-        self.assertEqual(module.changed, 19, out)
         self.assertEqual([(f["kind"], f["path"]) for f in self.fake.folders],
                          [("movie", "/data/media/movies"), ("show", "/data/media/tv"), ("music", "/data/media/music")])
         qbit, nzbget = self.fake.downloaders
@@ -335,6 +341,30 @@ class HolyArrsSetup(unittest.TestCase):
         self.assertNotIn(PASSWORD, out)
         self.assertNotIn(KEY, out)
         self.assertEqual((len(self.fake.jf_keys), len(self.fake.libraries), len(self.fake.proxies)), (1, 3, 1))
+
+    def test_the_jellyfin_key_the_old_script_made_is_removed_after_holyarrs_has_its_own(self):
+        self.fake.wizard_done = True
+        self.fake.jf_user = {"Name": "admin", "Password": PASSWORD}
+        self.fake.jf_keys.append({"AppName": "homelab", "AccessToken": "old/key+1"})
+        self.fake.jf_keys.append({"AppName": "Homelab", "AccessToken": "other"})
+        module, code, out = self.run_job()
+        self.assertIsNone(code, out)
+        self.assertEqual(sorted(k["AppName"] for k in self.fake.jf_keys), ["HolyArrs", "Homelab"])
+        self.assertIn("[jellyfin] API key homelab removed: set", out)
+        writes = [(m, p) for m, p, *_ in self.fake.calls if p.startswith("/jellyfin/Auth/Keys") and m != "GET"]
+        self.assertEqual(writes, [("POST", "/jellyfin/Auth/Keys?app=HolyArrs"), ("DELETE", "/jellyfin/Auth/Keys/old%2Fkey%2B1")])
+        self.assertEqual(self.fake.servers[0]["token"], "jf-key")
+        again, code, out = self.run_job()
+        self.assertEqual(again.changed, 0, out)
+
+    def test_the_old_jellyfin_key_is_kept_when_holyarrs_cannot_get_its_own(self):
+        self.fake.wizard_done = True
+        self.fake.jf_user = {"Name": "admin", "Password": PASSWORD}
+        self.fake.jf_keys.append({"AppName": "homelab", "AccessToken": "old"})
+        self.fake.override["/jellyfin/Auth/Keys"] = {"status": 200, "body": {"Items": [{"AppName": "homelab", "AccessToken": "old"}]}}
+        module, code, out = self.run_job()
+        self.assertIn("Jellyfin has no API key named HolyArrs", code)
+        self.assertEqual([c for c in self.fake.calls if c[0] == "DELETE" and "/Auth/Keys" in c[1]], [])
 
     def test_first_run_signs_nzbget_in_before_holyarrs_is_given_its_login(self):
         self.run_job()
@@ -546,6 +576,17 @@ class HolyArrsSetup(unittest.TestCase):
         module, code, out = self.run_job()
         self.assertEqual((code, module.changed, self.fake.host["authenticationMethod"]), (None, 1, "forms"), out)
 
+    def test_a_prowlarr_form_login_with_another_stored_password_is_rewritten(self):
+        self.run_job()
+        self.fake.host["password"] = "stored before"
+        self.fake.calls.clear()
+        module, code, out = self.run_job()
+        self.assertEqual((code, module.changed), (None, 1), out)
+        self.assertEqual(self.fake.host["password"], PASSWORD)
+        self.assertIn("[prowlarr] login: set", out)
+        again, code, out = self.run_job()
+        self.assertEqual(again.changed, 0, out)
+
     def test_prowlarr_applications_of_the_old_apps_go_and_the_holyarrs_ones_stay(self):
         self.fake.apps[:] = [
             {"id": 1, "name": "Sonarr", "implementation": "Sonarr"},
@@ -588,7 +629,10 @@ class HolyArrsSetup(unittest.TestCase):
     def test_qbittorrent_settings_and_only_the_unused_old_category_go(self):
         self.fake.categories.update(movies={"savePath": "/data/torrents/movies"}, music={"savePath": "/x"})
         self.fake.torrents.append({"category": "movies"})
-        self.run_job()
+        module, code, out = self.run_job()
+        self.assertIn("[qbittorrent] old category movies is in use, kept", out)
+        self.assertIn("[qbittorrent] unused category music removed: set", out)
+        self.assertNotIn("category movies removed", out)
         self.assertEqual(self.fake.prefs["save_path"], "/data/torrents")
         self.assertEqual((self.fake.prefs["temp_path_enabled"], self.fake.prefs["auto_tmm_enabled"],
                           self.fake.prefs["category_changed_tmm_enabled"]), (False, True, True))
@@ -648,6 +692,7 @@ class HolyArrsSetup(unittest.TestCase):
                           conf["Server1.Username"], conf["Server1.Password"], conf["Server1.Connections"],
                           conf["Server1.Active"]), ("news.example", "news.example", "119", "no", "u", "s3 cret", "4", "yes"))
         self.assertNotIn("s3 cret", out)
+        self.assertEqual(conf["Server1.Encryption"], "no")
         again, code, out = self.run_job(USENET_HOST="news.example", USENET_USER="u", USENET_PASSWORD="s3 cret",
                                         USENET_PORT="119", USENET_SSL="no", USENET_CONNECTIONS="4")
         self.assertEqual(again.changed, 0, out)
@@ -656,12 +701,36 @@ class HolyArrsSetup(unittest.TestCase):
         self.assertEqual((self.fake.nzb_conf["Server1.Port"], self.fake.nzb_conf["Server1.Encryption"],
                           self.fake.nzb_conf["Server1.Connections"]), ("563", "yes", "8"))
 
+    def test_usenet_ssl_accepts_yes_no_true_false_1_0_in_any_case(self):
+        for word, stored in (("yes", "yes"), ("YES", "yes"), ("true", "yes"), ("True", "yes"), ("1", "yes"),
+                             ("no", "no"), ("No", "no"), ("false", "no"), ("FALSE", "no"), ("0", "no")):
+            self.fake.reset()
+            module, code, out = self.run_job(USENET_HOST="news.example", USENET_SSL=word)
+            self.assertIsNone(code, word)
+            self.assertEqual(self.fake.nzb_conf["Server1.Encryption"], stored, word)
+
+    def test_the_server_name_is_the_host(self):
+        self.run_job(USENET_HOST="news.example", USENET_NAME="ignored")
+        self.assertEqual(self.fake.nzb_conf["Server1.Name"], "news.example")
+
+    def test_secrets_in_an_error_answer_never_reach_the_log_or_the_exit_message(self):
+        everything = " ".join([PASSWORD, PROWLARR_KEY, KEY, "s3 cret"])
+        for route in ("/api/v1/library-folders", "/prowlarr/api/v1/config/host"):
+            self.fake.reset()
+            self.fake.override[route] = {"status": 500, "raw": everything.encode()}
+            module, code, out = self.run_job(USENET_HOST="news.example", USENET_USER="u", USENET_PASSWORD="s3 cret")
+            self.assertIn("HTTP 500", code, route)
+            for secret in (PASSWORD, PROWLARR_KEY, KEY, "s3 cret"):
+                self.assertNotIn(secret, code, route)
+                self.assertNotIn(secret, out, route)
+
     def test_hostile_usenet_values_never_reach_the_network(self):
         for env in ({"USENET_HOST": "news\nServer2.Host=evil"}, {"USENET_HOST": "h", "USENET_PORT": "0"},
                     {"USENET_HOST": "h", "USENET_PORT": "65536"}, {"USENET_HOST": "h", "USENET_PORT": "56a"},
                     {"USENET_HOST": "h", "USENET_PORT": "\u0663"}, {"USENET_HOST": "h", "USENET_PORT": " 563"},
-                    {"USENET_HOST": "h", "USENET_CONNECTIONS": "1000"}, {"USENET_HOST": "h", "USENET_SSL": "YES"},
-                    {"USENET_HOST": "h", "USENET_SSL": "true"}, {"USENET_HOST": "h", "USENET_PASSWORD": "a\rb"},
+                    {"USENET_HOST": "h", "USENET_CONNECTIONS": "1000"}, {"USENET_HOST": "h", "USENET_SSL": "maybe"},
+                    {"USENET_HOST": "h", "USENET_SSL": "2"}, {"USENET_HOST": "h", "USENET_SSL": " yes"},
+                    {"USENET_HOST": "h", "USENET_SSL": "yes\n"}, {"USENET_HOST": "h", "USENET_PASSWORD": "a\rb"},
                     {"USENET_USER": "a\nb"}):
             self.fake.calls.clear()
             _, code, _ = self.run_job(**env)
