@@ -176,10 +176,6 @@ spec:
         - name: setup
           configMap: { name: holyarrs-setup }
 ---
-# The Usenet provider's credentials, their own folder in Infisical (/usenet),
-# copied into the Secret usenet that the Job above reads. Usenet is optional, so
-# this is not in infisical-secret.yaml, whose keys lab waits for: without a
-# provider the Secret is simply absent and the Job sets no news server.
 apiVersion: secrets.infisical.com/v1beta1
 kind: InfisicalStaticSecret
 metadata:
