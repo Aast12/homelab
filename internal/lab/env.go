@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -31,8 +30,8 @@ func LoadEnv(root string) (*Env, error) {
 	return ParseEnv(data)
 }
 
-// ParseEnv parses cluster.env text the way a shell sources it: KEY=value
-// lines, an optional export prefix, quotes, comments, the last duplicate wins.
+// ParseEnv parses cluster.env text: KEY=value lines, an optional export
+// prefix, quotes and comments; the last duplicate wins.
 func ParseEnv(data []byte) (*Env, error) {
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	m, err := godotenv.Unmarshal(string(data))
@@ -78,16 +77,6 @@ func (e *Env) SubstVars() map[string]string {
 		vars[k] = v
 	}
 	return vars
-}
-
-// Names returns the variable names sorted, for display.
-func Names(vars map[string]string) []string {
-	names := make([]string, 0, len(vars))
-	for k := range vars {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func isNameStart(c byte) bool {

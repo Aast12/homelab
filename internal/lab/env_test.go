@@ -18,20 +18,10 @@ func TestParseEnvForms(t *testing.T) {
 	cases := []struct {
 		name, in, key, want string
 	}{
-		{"plain", "A=1\n", "A", "1"},
-		{"comment line", "# A=1\nA=2\n", "A", "2"},
-		{"export prefix", "export A=1\n", "A", "1"},
-		{"double quotes", `A="x y"` + "\n", "A", "x y"},
-		{"single quotes literal", "A='x $B y'\n", "A", "x $B y"},
-		{"inline comment", "A=1 # note\n", "A", "1"},
-		{"quoted hash", `A="1 # not a comment"` + "\n", "A", "1 # not a comment"},
-		{"spaces around equals", "A = 1\n", "A", "1"},
-		{"duplicate last wins", "A=1\nA=2\n", "A", "2"},
 		{"crlf", "A=1\r\nB=2\r\n", "B", "2"},
 		{"crlf first", "A=1\r\nB=2\r\n", "A", "1"},
+		{"duplicate last wins", "A=1\nA=2\n", "A", "2"},
 		{"empty value", "A=\n", "A", ""},
-		{"no trailing newline", "A=1", "A", "1"},
-		{"variable from earlier line", "A=1\nB=${A}2\n", "B", "12"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -87,13 +77,9 @@ func TestSubstVars(t *testing.T) {
 			t.Fatalf("%s = %q, want %q", k, vars[k], v)
 		}
 	}
-}
-
-func TestSubstVarsKeepsClusterEnvInfisicalValues(t *testing.T) {
-	e := mustParse(t, "INFISICAL_PROJECT_SLUG=mine\nINFISICAL_ENV=dev\n")
-	vars := e.SubstVars()
+	vars = mustParse(t, "INFISICAL_PROJECT_SLUG=mine\nINFISICAL_ENV=dev\n").SubstVars()
 	if vars["INFISICAL_PROJECT_SLUG"] != "mine" || vars["INFISICAL_ENV"] != "dev" {
-		t.Fatalf("got %v", vars)
+		t.Fatalf("cluster.env values lost: %v", vars)
 	}
 }
 

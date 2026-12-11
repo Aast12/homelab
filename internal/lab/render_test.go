@@ -2,9 +2,11 @@ package lab
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,15 +17,23 @@ func needTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"kubectl", "envsubst"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not installed", tool)
+			skipUnlessCI(t, tool+" not installed")
 		}
 	}
+}
+
+func skipUnlessCI(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatal(why)
+	}
+	t.Skip(why)
 }
 
 func envsubstCmd(t *testing.T, e *Env, vars map[string]string, stdin []byte) []byte {
 	t.Helper()
 	var list []string
-	for _, k := range Names(vars) {
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		list = append(list, "$"+k)
 	}
 	cmd := exec.Command("envsubst", strings.Join(list, " "))
@@ -64,7 +74,7 @@ func TestRenderMatchesKubectlKustomizeThroughEnvsubst(t *testing.T) {
 	wd, _ := os.Getwd()
 	root, err := FindRepo(wd)
 	if err != nil {
-		t.Skip(err)
+		skipUnlessCI(t, err.Error())
 	}
 	e := mustParse(t, fakeClusterEnv)
 	vars := e.SubstVars()

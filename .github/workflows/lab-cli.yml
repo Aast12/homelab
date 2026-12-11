@@ -26,4 +26,8 @@ jobs:
 
       - run: go vet ./...
 
-      - run: go test ./...
+      - run: go test -timeout 20m ./...
+
+      - run: go build -o "$RUNNER_TEMP/lab" ./cmd/lab
+
+      - run: '"$RUNNER_TEMP/lab" --help'

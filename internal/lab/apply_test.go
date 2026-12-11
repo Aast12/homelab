@@ -23,12 +23,13 @@ func testLab(t *testing.T) (*Lab, *bytes.Buffer) {
 
 func TestValidateApp(t *testing.T) {
 	l, _ := testLab(t)
+	write(t, l.Root, "k8s/apps/.hidden/kustomization.yaml", "")
 	for _, name := range []string{"alpha", "beta"} {
 		if err := l.ValidateApp(name); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for _, name := range []string{"../infra/outside", "/etc", l.k8s("apps", "alpha"), "alpha/", "alpha/sub", "..", ".", "", "missing", "file", `..\infra`, "./alpha"} {
+	for _, name := range []string{"missing", "../infra/outside", "/etc", ".hidden", "file", ""} {
 		err := l.ValidateApp(name)
 		if err == nil || err.Error() != "no app folder k8s/apps/"+name {
 			t.Errorf("%q: got %v", name, err)

@@ -3,11 +3,12 @@ package lab
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -40,7 +41,8 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// ListApps returns the app folders under k8s/apps.
+// ListApps returns the folders under k8s/apps whose names do not start with a
+// dot.
 func (l *Lab) ListApps() ([]string, error) {
 	entries, err := os.ReadDir(l.k8s("apps"))
 	if err != nil {
@@ -48,22 +50,26 @@ func (l *Lab) ListApps() ([]string, error) {
 	}
 	var apps []string
 	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
 		if st, err := os.Stat(l.k8s("apps", e.Name())); err == nil && st.IsDir() {
 			apps = append(apps, e.Name())
 		}
 	}
-	sort.Strings(apps)
 	return apps, nil
 }
 
-// ValidateApp accepts only the name of a folder directly under k8s/apps.
+// ValidateApp accepts only the name of a listed app.
 func (l *Lab) ValidateApp(name string) error {
-	if name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`) {
-		if st, err := os.Stat(l.k8s("apps", name)); err == nil && st.IsDir() {
-			return nil
-		}
+	apps, err := l.ListApps()
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("no app folder k8s/apps/%s", name)
+	if !slices.Contains(apps, name) {
+		return fmt.Errorf("no app folder k8s/apps/%s", name)
+	}
+	return nil
 }
 
 // Apply applies the namespaces, the infrastructure and the apps (all of them
@@ -144,15 +150,16 @@ func (l *Lab) Apply(strict bool, apps []string) error {
 	return nil
 }
 
-// applyDir deletes and recreates the Jobs labelled run-on-apply, then applies
-// the folder.
+// applyDir deletes the objects labelled run-on-apply, then applies the folder.
 func (l *Lab) applyDir(dir string, vars map[string]string) error {
 	manifest, err := Render(dir, vars)
 	if err != nil {
 		return err
 	}
-	_ = l.Kube.DeleteRunOnApply(manifest)
-	return l.Kube.Apply(manifest, l.Out)
+	if err := l.Kube.DeleteRunOnApply(manifest); err != nil {
+		fmt.Fprintf(l.Err, "  could not delete the run-on-apply objects of %s: %v\n", dir, err)
+	}
+	return l.Kube.Apply(manifest, l.Out, l.Err)
 }
 
 // awaitSyncedSecrets applies the folder's infisical-secret.yaml alone and
@@ -165,7 +172,7 @@ func (l *Lab) awaitSyncedSecrets(dir string, vars map[string]string) string {
 		return err.Error()
 	}
 	manifest := Substitute(raw, vars)
-	if err := l.Kube.Apply(manifest, io.Discard); err != nil {
+	if err := l.Kube.Apply(manifest, io.Discard, io.Discard); err != nil {
 		return "its infisical-secret.yaml did not apply"
 	}
 	deadline := time.Now().Add(awaitTimeout)
@@ -187,7 +194,7 @@ func (l *Lab) awaitSyncedSecrets(dir string, vars map[string]string) string {
 const noTargets = "the Secrets its infisical-secret.yaml targets"
 
 func (l *Lab) missingSynced(manifest []byte) (missing []string, fatal string) {
-	rows, err := l.Kube.LiveSyncTargets(manifest, 10*time.Second)
+	rows, err := l.Kube.LiveSyncTargets(manifest)
 	if err != nil || len(rows) == 0 {
 		return []string{noTargets}, ""
 	}
@@ -202,8 +209,11 @@ func (l *Lab) missingSynced(manifest []byte) (missing []string, fatal string) {
 		for _, t := range r.Targets {
 			ns, name, _ := strings.Cut(t, "/")
 			for _, key := range r.Keys {
-				if _, ok := l.Kube.SecretValue(ns, name, key, 10*time.Second); !ok {
+				_, err := l.Kube.SecretValue(ns, name, key)
+				if errors.Is(err, errNotThere) {
 					missing = append(missing, name+"/"+key)
+				} else if err != nil {
+					return nil, fmt.Sprintf("cannot read secret %s/%s: %v", ns, name, err)
 				}
 			}
 		}
@@ -211,8 +221,7 @@ func (l *Lab) missingSynced(manifest []byte) (missing []string, fatal string) {
 	return missing, ""
 }
 
-// generateSecret makes a random Secret the first time; later applies leave it
-// as it is.
+// generateSecret creates the Secret with a random value unless it exists.
 func (l *Lab) generateSecret(ns, name, key string) error {
 	if ok, err := l.Kube.SecretExists(ns, name); err != nil {
 		return err

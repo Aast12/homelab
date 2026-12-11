@@ -31,7 +31,4 @@ func FindRepo(start string) (string, error) {
 	return "", errors.New("not inside the homelab repository (no " + marker + " in this folder or any above it) and LAB_REPO is not set")
 }
 
-func isRepo(dir string) bool {
-	st, err := os.Stat(filepath.Join(dir, marker))
-	return err == nil && st.Mode().IsRegular()
-}
+func isRepo(dir string) bool { return fileExists(filepath.Join(dir, marker)) }

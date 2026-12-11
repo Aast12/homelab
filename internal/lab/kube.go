@@ -3,6 +3,7 @@ package lab
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,86 +12,109 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/util/httpstream"
-	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/cli-runtime/pkg/genericiooptions"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/kubectl/pkg/cmd/apply"
 	"k8s.io/kubectl/pkg/cmd/delete"
+	kexec "k8s.io/kubectl/pkg/cmd/exec"
 	"k8s.io/kubectl/pkg/cmd/rollout"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
-
-	corev1 "k8s.io/api/core/v1"
 )
 
-const runOnApplySelector = "lab.alamst.me/run-on-apply=true"
+const (
+	runOnApplySelector = "lab.alamst.me/run-on-apply=true"
+	callTimeout        = 30 * time.Second
+)
 
 var (
 	crdRetries       = 30
 	crdRetryInterval = 10 * time.Second
 	crdMissing       = regexp.MustCompile(`ensure CRDs are installed|could not find the requested resource`)
+
+	errNotThere = errors.New("not there")
 )
 
 // Kube talks to the cluster the way kubectl does: --kubeconfig, --context,
 // KUBECONFIG and the default kubeconfig choose it.
 type Kube struct {
-	Flags   *genericclioptions.ConfigFlags
-	Out     io.Writer
-	Err     io.Writer
-	factory cmdutil.Factory
+	flags *genericclioptions.ConfigFlags
+	// watch makes requests without a timeout.
+	watch cmdutil.Factory
+	// call makes requests that time out after callTimeout.
+	call cmdutil.Factory
 }
 
 // NewKube returns a client for the cluster the kubeconfig flags select.
-func NewKube(flags *genericclioptions.ConfigFlags, out, errOut io.Writer) *Kube {
-	return &Kube{Flags: flags, Out: out, Err: errOut, factory: cmdutil.NewFactory(flags)}
+func NewKube(flags *genericclioptions.ConfigFlags) *Kube {
+	return &Kube{flags: flags, watch: cmdutil.NewFactory(flags), call: factoryFor(flags, "", true, callTimeout)}
 }
 
-func (k *Kube) inNamespace(ns string) *Kube {
-	flags := genericclioptions.NewConfigFlags(true)
-	flags.KubeConfig, flags.Context, flags.Namespace = k.Flags.KubeConfig, k.Flags.Context, &ns
-	return &Kube{Flags: flags, Out: k.Out, Err: k.Err, factory: cmdutil.NewFactory(flags)}
+// factoryFor returns a factory for the cluster and kubeconfig of src, scoped
+// to a namespace and, when timeout is not zero, limiting every request to it.
+func factoryFor(src *genericclioptions.ConfigFlags, namespace string, persistent bool, timeout time.Duration) cmdutil.Factory {
+	flags := genericclioptions.NewConfigFlags(persistent)
+	flags.KubeConfig, flags.Context, flags.Namespace = src.KubeConfig, src.Context, &namespace
+	if src.CacheDir != nil {
+		flags.CacheDir = src.CacheDir
+	}
+	if timeout > 0 {
+		t := timeout.String()
+		flags.Timeout = &t
+	}
+	return cmdutil.NewFactory(flags)
 }
 
-// forgetResourceTypes makes the next calls discover the cluster's resource
-// types anew, so types installed since the last discovery are found.
+func (k *Kube) inNamespace(ns string) cmdutil.Factory {
+	return factoryFor(k.flags, ns, true, 0)
+}
+
 func (k *Kube) forgetResourceTypes() {
-	flags := genericclioptions.NewConfigFlags(false)
-	flags.KubeConfig, flags.Context = k.Flags.KubeConfig, k.Flags.Context
-	k.factory = cmdutil.NewFactory(flags)
+	k.call = factoryFor(k.flags, "", false, callTimeout)
 }
 
-// Clientset returns a typed client for the cluster.
-func (k *Kube) Clientset() (kubernetes.Interface, error) {
-	return k.factory.KubernetesClientSet()
+func (k *Kube) clientset() (kubernetes.Interface, error) {
+	return k.watch.KubernetesClientSet()
 }
 
-func (k *Kube) streams(out, errOut io.Writer) genericiooptions.IOStreams {
-	return genericiooptions.IOStreams{In: strings.NewReader(""), Out: out, ErrOut: errOut}
+func streams(in io.Reader, out, errOut io.Writer) genericiooptions.IOStreams {
+	return genericiooptions.IOStreams{In: in, Out: out, ErrOut: errOut}
 }
 
-func writeTemp(manifest []byte) (string, error) {
-	f, err := os.CreateTemp("", "lab-manifest-*.yaml")
+func withTimeout() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), callTimeout)
+}
+
+// withStdin runs fn with os.Stdin reading manifest.
+func withStdin(manifest []byte, fn func() error) error {
+	r, w, err := os.Pipe()
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer f.Close()
-	if _, err := f.Write(manifest); err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
+	saved := os.Stdin
+	os.Stdin = r
+	defer func() {
+		os.Stdin = saved
+		r.Close()
+	}()
+	go func() {
+		w.Write(manifest)
+		w.Close()
+	}()
+	return fn()
 }
 
-// Apply applies the manifest client-side, like `kubectl apply -f`, and
+// Apply applies the manifest client-side, like `kubectl apply -f -`, and
 // retries while resource types that the manifest itself installs are not
-// there yet. Each line kubectl prints goes to out, indented.
-func (k *Kube) Apply(manifest []byte, out io.Writer) error {
+// there yet. Each line kubectl prints goes to out, indented; errors go to
+// errOut.
+func (k *Kube) Apply(manifest []byte, out, errOut io.Writer) error {
 	for tries := 0; ; tries++ {
 		printed, err := k.applyOnce(manifest)
 		if err == nil {
@@ -99,12 +123,12 @@ func (k *Kube) Apply(manifest []byte, out io.Writer) error {
 		}
 		printed += err.Error()
 		if crdMissing.MatchString(printed) && tries < crdRetries {
-			fmt.Fprintln(k.Err, "  waiting for resource types to be installed...")
+			fmt.Fprintln(errOut, "  waiting for resource types to be installed...")
 			time.Sleep(crdRetryInterval)
 			k.forgetResourceTypes()
 			continue
 		}
-		fmt.Fprintln(k.Err, strings.TrimRight(printed, "\n"))
+		fmt.Fprintln(errOut, strings.TrimRight(printed, "\n"))
 		return fmt.Errorf("apply failed")
 	}
 }
@@ -118,84 +142,89 @@ func printIndented(w io.Writer, text string) {
 }
 
 func (k *Kube) applyOnce(manifest []byte) (string, error) {
-	file, err := writeTemp(manifest)
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(file)
 	var buf bytes.Buffer
-	flags := apply.NewApplyFlags(k.streams(&buf, &buf))
+	flags := apply.NewApplyFlags(streams(&bytes.Buffer{}, &buf, &buf))
 	cmd := &cobra.Command{Use: "apply"}
 	flags.AddFlags(cmd)
-	*flags.DeleteFlags.FileNameFlags.Filenames = []string{file}
-	opts, err := flags.ToOptions(k.factory, cmd, "lab", nil)
-	if err != nil {
-		return buf.String(), err
-	}
-	if err := opts.Validate(); err != nil {
-		return buf.String(), err
-	}
-	err = opts.Run()
+	*flags.DeleteFlags.FileNameFlags.Filenames = []string{"-"}
+	err := withStdin(manifest, func() error {
+		opts, err := flags.ToOptions(k.call, cmd, "lab", nil)
+		if err != nil {
+			return err
+		}
+		if err := opts.Validate(); err != nil {
+			return err
+		}
+		return opts.Run()
+	})
 	return buf.String(), err
 }
 
 // DeleteRunOnApply deletes the objects of the manifest labelled
-// lab.alamst.me/run-on-apply=true and waits until they are gone. A Job can't
-// be changed in place, so these are created again by the apply that follows.
+// lab.alamst.me/run-on-apply=true and waits until they are gone. Objects or
+// resource types that do not exist are not an error.
 func (k *Kube) DeleteRunOnApply(manifest []byte) error {
-	file, err := writeTemp(manifest)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file)
 	flags := delete.NewDeleteFlags("The files that contain the objects to delete.")
 	selector, ignore, wait := runOnApplySelector, true, true
-	*flags.FileNameFlags.Filenames = []string{file}
+	*flags.FileNameFlags.Filenames = []string{"-"}
 	flags.LabelSelector, flags.IgnoreNotFound, flags.Wait = &selector, &ignore, &wait
-	f := k.factory
-	dyn, err := f.DynamicClient()
-	if err != nil {
-		return err
+	err := withStdin(manifest, func() error {
+		dyn, err := k.watch.DynamicClient()
+		if err != nil {
+			return err
+		}
+		opts, err := flags.ToOptions(dyn, streams(&bytes.Buffer{}, io.Discard, io.Discard))
+		if err != nil {
+			return err
+		}
+		cmd := &cobra.Command{Use: "delete"}
+		cmdutil.AddDryRunFlag(cmd)
+		if err := opts.Complete(k.watch, nil, cmd); err != nil {
+			return err
+		}
+		if err := opts.Validate(); err != nil {
+			return err
+		}
+		return opts.RunDelete(k.watch)
+	})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
 	}
-	opts, err := flags.ToOptions(dyn, k.streams(io.Discard, io.Discard))
-	if err != nil {
-		return err
-	}
-	cmd := &cobra.Command{Use: "delete"}
-	cmdutil.AddDryRunFlag(cmd)
-	if err := opts.Complete(f, nil, cmd); err != nil {
-		return err
-	}
-	if err := opts.Validate(); err != nil {
-		return err
-	}
-	return opts.RunDelete(f)
+	return err
 }
 
-// SecretValue returns the value of key in a Secret, ok false when the Secret
-// or the key is not there.
-func (k *Kube) SecretValue(ns, name, key string, timeout time.Duration) (value []byte, ok bool) {
-	cs, err := k.Clientset()
+// SecretValue returns the value of key in a Secret. The error wraps
+// errNotThere when the Secret or the key is not there, and is any other error
+// the API returned otherwise.
+func (k *Kube) SecretValue(ns, name, key string) ([]byte, error) {
+	cs, err := k.clientset()
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := withTimeout()
 	defer cancel()
 	s, err := cs.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, false
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("secret %s/%s: %w", ns, name, errNotThere)
 	}
-	v := s.Data[key]
-	return v, len(v) > 0
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Data[key]) == 0 {
+		return nil, fmt.Errorf("secret %s/%s has no %s: %w", ns, name, key, errNotThere)
+	}
+	return s.Data[key], nil
 }
 
 // SecretExists reports whether the Secret is there.
 func (k *Kube) SecretExists(ns, name string) (bool, error) {
-	cs, err := k.Clientset()
+	cs, err := k.clientset()
 	if err != nil {
 		return false, err
 	}
-	_, err = cs.CoreV1().Secrets(ns).Get(context.Background(), name, metav1.GetOptions{})
+	ctx, cancel := withTimeout()
+	defer cancel()
+	_, err = cs.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
@@ -204,21 +233,25 @@ func (k *Kube) SecretExists(ns, name string) (bool, error) {
 
 // CreateSecret creates a Secret holding the given values.
 func (k *Kube) CreateSecret(ns, name string, data map[string]string) error {
-	cs, err := k.Clientset()
+	cs, err := k.clientset()
 	if err != nil {
 		return err
 	}
-	_, err = cs.CoreV1().Secrets(ns).Create(context.Background(), secretOf(ns, name, data), metav1.CreateOptions{})
+	ctx, cancel := withTimeout()
+	defer cancel()
+	_, err = cs.CoreV1().Secrets(ns).Create(ctx, secretOf(ns, name, data), metav1.CreateOptions{})
 	return err
 }
 
 // ReplaceSecret replaces an existing Secret with the given values.
 func (k *Kube) ReplaceSecret(ns, name string, data map[string]string) error {
-	cs, err := k.Clientset()
+	cs, err := k.clientset()
 	if err != nil {
 		return err
 	}
-	_, err = cs.CoreV1().Secrets(ns).Update(context.Background(), secretOf(ns, name, data), metav1.UpdateOptions{})
+	ctx, cancel := withTimeout()
+	defer cancel()
+	_, err = cs.CoreV1().Secrets(ns).Update(ctx, secretOf(ns, name, data), metav1.UpdateOptions{})
 	return err
 }
 
@@ -234,11 +267,13 @@ func secretOf(ns, name string, data map[string]string) *corev1.Secret {
 // container of a StatefulSet reads POSTGRES_PASSWORD from, "" when there is
 // none or the StatefulSet does not exist.
 func (k *Kube) StatefulSetPasswordSecret(ns, name string) (string, error) {
-	cs, err := k.Clientset()
+	cs, err := k.clientset()
 	if err != nil {
 		return "", err
 	}
-	sts, err := cs.AppsV1().StatefulSets(ns).Get(context.Background(), name, metav1.GetOptions{})
+	ctx, cancel := withTimeout()
+	defer cancel()
+	sts, err := cs.AppsV1().StatefulSets(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return "", nil
 	}
@@ -257,66 +292,32 @@ func (k *Kube) StatefulSetPasswordSecret(ns, name string) (string, error) {
 	return "", nil
 }
 
-// ExecStdin runs `sh -c script` in the first pod of a StatefulSet with stdin
-// as input. The command's output is discarded and its errors go to Err.
-func (k *Kube) ExecStdin(ns, sts, script, stdin string) error {
-	cs, err := k.Clientset()
-	if err != nil {
+// Exec runs a command in a pod of a workload such as "sts/name", like
+// `kubectl exec`, with stdin as input. The command's output is discarded and
+// its errors go to errOut.
+func (k *Kube) Exec(ns, workload string, command []string, stdin io.Reader, errOut io.Writer) error {
+	cmd := &cobra.Command{Use: "exec"}
+	cmdutil.AddPodRunningTimeoutFlag(cmd, time.Minute)
+	opts := &kexec.ExecOptions{
+		StreamOptions: kexec.StreamOptions{Stdin: true, Quiet: true, IOStreams: streams(stdin, io.Discard, errOut)},
+		Executor:      &kexec.DefaultRemoteExecutor{},
+	}
+	if err := opts.Complete(k.inNamespace(ns), cmd, append([]string{workload}, command...), 1); err != nil {
 		return err
 	}
-	set, err := cs.AppsV1().StatefulSets(ns).Get(context.Background(), sts, metav1.GetOptions{})
-	if err != nil {
+	opts.Config.GroupVersion, opts.Config.APIPath = &corev1.SchemeGroupVersion, "/api"
+	opts.Config.NegotiatedSerializer = scheme.Codecs.WithoutConversion()
+	if err := opts.Validate(); err != nil {
 		return err
 	}
-	pods, err := cs.CoreV1().Pods(ns).List(context.Background(), metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(set.Spec.Selector)})
-	if err != nil {
-		return err
-	}
-	if len(pods.Items) == 0 {
-		return fmt.Errorf("no pod for statefulset %s", sts)
-	}
-	pod := pods.Items[0]
-	for _, p := range pods.Items {
-		if p.Name < pod.Name {
-			pod = p
-		}
-	}
-	container := pod.Spec.Containers[0].Name
-	if c := pod.Annotations["kubectl.kubernetes.io/default-container"]; c != "" {
-		container = c
-	}
-	req := cs.CoreV1().RESTClient().Post().Resource("pods").Namespace(ns).Name(pod.Name).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Container: container, Command: []string{"sh", "-c", script},
-			Stdin: true, Stdout: true, Stderr: true,
-		}, scheme.ParameterCodec)
-	cfg, err := k.factory.ToRESTConfig()
-	if err != nil {
-		return err
-	}
-	spdy, err := remotecommand.NewSPDYExecutor(cfg, "POST", req.URL())
-	if err != nil {
-		return err
-	}
-	ws, err := remotecommand.NewWebSocketExecutor(cfg, "GET", req.URL().String())
-	if err != nil {
-		return err
-	}
-	exec, err := remotecommand.NewFallbackExecutor(ws, spdy, httpstream.IsUpgradeFailure)
-	if err != nil {
-		return err
-	}
-	return exec.StreamWithContext(context.Background(), remotecommand.StreamOptions{
-		Stdin: strings.NewReader(stdin), Stdout: io.Discard, Stderr: k.Err,
-	})
+	return opts.Run()
 }
 
 // RolloutRestart restarts a workload such as "deploy/sure-web", like
 // `kubectl rollout restart`.
-func (k *Kube) RolloutRestart(ns, workload string) error {
-	nk := k.inNamespace(ns)
-	opts := rollout.NewRolloutRestartOptions(nk.streams(k.Out, k.Err))
-	if err := opts.Complete(nk.factory, &cobra.Command{}, []string{workload}); err != nil {
+func (k *Kube) RolloutRestart(ns, workload string, out, errOut io.Writer) error {
+	opts := rollout.NewRolloutRestartOptions(streams(&bytes.Buffer{}, out, errOut))
+	if err := opts.Complete(k.inNamespace(ns), &cobra.Command{}, []string{workload}); err != nil {
 		return err
 	}
 	if err := opts.Validate(); err != nil {
@@ -326,11 +327,10 @@ func (k *Kube) RolloutRestart(ns, workload string) error {
 }
 
 // RolloutStatus waits for a rollout to finish, like `kubectl rollout status`.
-func (k *Kube) RolloutStatus(ns, workload string, timeout time.Duration) error {
-	nk := k.inNamespace(ns)
-	opts := rollout.NewRolloutStatusOptions(nk.streams(k.Out, k.Err))
+func (k *Kube) RolloutStatus(ns, workload string, timeout time.Duration, out, errOut io.Writer) error {
+	opts := rollout.NewRolloutStatusOptions(streams(&bytes.Buffer{}, out, errOut))
 	opts.Timeout = timeout
-	if err := opts.Complete(nk.factory, []string{workload}); err != nil {
+	if err := opts.Complete(k.inNamespace(ns), []string{workload}); err != nil {
 		return err
 	}
 	if err := opts.Validate(); err != nil {
@@ -340,23 +340,30 @@ func (k *Kube) RolloutStatus(ns, workload string, timeout time.Duration) error {
 }
 
 // NodeExists reports whether the cluster has a node of that name.
-func (k *Kube) NodeExists(name string) bool {
-	cs, err := k.Clientset()
+func (k *Kube) NodeExists(name string) (bool, error) {
+	cs, err := k.clientset()
 	if err != nil {
-		return false
+		return false, err
 	}
-	_, err = cs.CoreV1().Nodes().Get(context.Background(), name, metav1.GetOptions{})
-	return err == nil
+	ctx, cancel := withTimeout()
+	defer cancel()
+	_, err = cs.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // LabelNode sets a label on a node, replacing any value.
 func (k *Kube) LabelNode(name, label, value string) error {
-	cs, err := k.Clientset()
+	cs, err := k.clientset()
 	if err != nil {
 		return err
 	}
+	ctx, cancel := withTimeout()
+	defer cancel()
 	patch := fmt.Sprintf(`{"metadata":{"labels":{%q:%q}}}`, label, value)
-	_, err = cs.CoreV1().Nodes().Patch(context.Background(), name, "application/merge-patch+json", []byte(patch), metav1.PatchOptions{})
+	_, err = cs.CoreV1().Nodes().Patch(ctx, name, "application/merge-patch+json", []byte(patch), metav1.PatchOptions{})
 	return err
 }
 
@@ -366,40 +373,21 @@ type SyncedTarget struct {
 	Targets []string
 }
 
-// LiveSyncTargets reads the objects of the manifest from the cluster and
-// returns each one's required keys and target Secrets (as namespace/name).
-func (k *Kube) LiveSyncTargets(manifest []byte, timeout time.Duration) ([]SyncedTarget, error) {
-	f := k.factory
-	dyn, err := f.DynamicClient()
+// LiveSyncTargets reads the objects of the manifest from the cluster, like
+// `kubectl get -f -`, and returns each one's required keys and target Secrets
+// (as namespace/name).
+func (k *Kube) LiveSyncTargets(manifest []byte) ([]SyncedTarget, error) {
+	infos, err := k.call.NewBuilder().Unstructured().
+		Stream(bytes.NewReader(manifest), "manifest").
+		Flatten().Latest().Do().Infos()
 	if err != nil {
 		return nil, err
 	}
-	mapper, err := f.ToRESTMapper()
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	var rows []SyncedTarget
-	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
-	for {
-		var obj unstructured.Unstructured
-		if err := dec.Decode(&obj.Object); err == io.EOF {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-		if len(obj.Object) == 0 {
+	for _, info := range infos {
+		live, ok := info.Object.(*unstructured.Unstructured)
+		if !ok {
 			continue
-		}
-		gvk := obj.GroupVersionKind()
-		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-		if err != nil {
-			return nil, err
-		}
-		live, err := dyn.Resource(mapping.Resource).Namespace(obj.GetNamespace()).Get(ctx, obj.GetName(), metav1.GetOptions{})
-		if err != nil {
-			return nil, err
 		}
 		row := SyncedTarget{Keys: strings.Fields(live.GetAnnotations()["lab.alamst.me/required-keys"])}
 		targets, _, _ := unstructured.NestedSlice(live.Object, "spec", "targets")
