@@ -67,7 +67,7 @@ func publishCheck(f facts) Check {
 	case "false":
 		return Check{name, OK, "off: public DNS records are left as they are"}
 	case "invalid":
-		return Check{name, Fail, "must be true or false in core/.env: core/setup.sh refuses anything else"}
+		return Check{name, Fail, "must be true or false in core/.env, or the line removed: core/setup.sh refuses anything else, an empty value too"}
 	}
 	return unknown(name, "PUBLISH_NETBIRD_DNS without core/.env")
 }

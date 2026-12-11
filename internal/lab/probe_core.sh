@@ -46,12 +46,15 @@ if [ -f "$core/.env" ]; then
 	fi
 	emit pi_ip "$(get PI_IP | one)"
 	emit cluster_ip "$(get CLUSTER_IP | one)"
-	case $(get PUBLISH_NETBIRD_DNS | tr -d "\"'") in
-	'') emit publish_dns empty ;;
-	true) emit publish_dns true ;;
-	false) emit publish_dns false ;;
-	*) emit publish_dns invalid ;;
-	esac
+	if grep -qE '^PUBLISH_NETBIRD_DNS=' "$core/.env" </dev/null 2>/dev/null; then
+		case $(get PUBLISH_NETBIRD_DNS | sed 's/[[:space:]]#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' | tr -d "\"'") in
+		true) emit publish_dns true ;;
+		false) emit publish_dns false ;;
+		*) emit publish_dns invalid ;;
+		esac
+	else
+		emit publish_dns empty
+	fi
 	data=$(get DATA_DIR)
 else
 	emit env_file no

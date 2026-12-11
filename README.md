@@ -128,7 +128,8 @@ sitting.
    - The new host takes the old address: first take the old host off the network (power it off,
      or move its DHCP reservation on the router away), then give the new host that address (a DHCP
      reservation for its MAC address) and reconnect it or reboot it so it takes the address.
-     `PI_IP` in `core/.env` stays as copied. Two hosts must never hold the address at once.
+     `PI_IP` in `core/.env` stays as copied. Two hosts must never hold the address at once. From
+     here on, `<new address>` means the address the new host has now: the old one.
    - The new host keeps its own address: set it as `PI_IP` and point the router's DHCP DNS server
      at it:
 

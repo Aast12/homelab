@@ -283,6 +283,8 @@ func TestCoreProbeReadsPublishAndEnvExample(t *testing.T) {
 		{"false", "PUBLISH_NETBIRD_DNS=false\n", "false"},
 		{"quoted", "PUBLISH_NETBIRD_DNS=\"false\"\n", "false"},
 		{"invalid", "PUBLISH_NETBIRD_DNS=maybe\n", "invalid"},
+		{"present but empty", "PUBLISH_NETBIRD_DNS=\n", "invalid"},
+		{"trailing comment", "PUBLISH_NETBIRD_DNS=true # on\n", "true"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
