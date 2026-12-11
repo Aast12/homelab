@@ -4,7 +4,7 @@
 #   /data/media/{movies,tv,music}      the library Jellyfin shows
 #   /data/torrents/{movies,tv,music}   qBittorrent's downloads
 #   /data/usenet/...                   nzbget's downloads
-# One volume for downloads and library lets the arr apps move a finished
+# One volume for downloads and library lets HolyArrs move a finished
 # download into the library as a hardlink instead of a copy.
 #
 # A pod sees the disk of the node it runs on. With one media node that is the
