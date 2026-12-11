@@ -241,9 +241,9 @@ It creates each app's database password once and never changes it; to change one
    | `/litellm` | provider keys, e.g. `ANTHROPIC_API_KEY` | only for models that read a key from the environment |
    | `/nubank` | `UPLOAD_TOKEN`, `SURE_API_KEY`, `NUBANK_DEBIT`, `NUBANK_CREDIT` | see [Sure imports](windmill/README.md#set-the-values) |
    | `/briq` | `BRIQ` | see [Sure imports](windmill/README.md#set-the-values) |
-   | `/arr` | `WIREGUARD_PRIVATE_KEY` | Required. The Proton VPN key for the downloads: the `PrivateKey` line of a WireGuard config made with NAT-PMP (port forwarding) on ([media apps](#media-apps)). Shown once by Proton. Never generate a second one for an install that already has one |
-   | `/arr` | `SERVER_COUNTRIES` | Optional. Only use VPN servers in these countries, e.g. `Mexico,United States` |
-   | `/arr` | `USENET_HOST`, `USENET_PORT`, `USENET_SSL`, `USENET_USER`, `USENET_PASSWORD`, `USENET_CONNECTIONS` | Optional. Your Usenet provider (paid; none are free), from its account page. Without `USENET_HOST` NZBGet gets no news server. The port defaults to `563`, `USENET_SSL` to `yes` and the connections to `8` |
+   | `/vpn` | `WIREGUARD_PRIVATE_KEY` | Required. The Proton VPN key for the downloads: the `PrivateKey` line of a WireGuard config made with NAT-PMP (port forwarding) on ([media apps](#media-apps)). Shown once by Proton. Never generate a second one for an install that already has one |
+   | `/vpn` | `SERVER_COUNTRIES` | Optional. Only use VPN servers in these countries, e.g. `Mexico,United States` |
+   | `/usenet` | `USENET_HOST`, `USENET_PORT`, `USENET_SSL`, `USENET_USER`, `USENET_PASSWORD`, `USENET_CONNECTIONS` | Optional. Your Usenet provider (paid; none are free), from its account page. Without `USENET_HOST` NZBGet gets no news server. The port defaults to `563`, `USENET_SSL` to `yes` and the connections to `8` |
 
 3. Organization → Access Control → Machine Identities → Create: name `k3s`, role `No Access`.
    On its page, Universal Auth → Add Client Secret.
@@ -253,10 +253,11 @@ It creates each app's database password once and never changes it; to change one
    `lab apply`.
 
 The operator copies each folder into a Kubernetes Secret every minute; pods pick up a changed value
-when they restart. Nothing restarts them for you: after changing a value in `/arr`, run
-`kubectl -n media rollout restart deploy/downloads` (the VPN reconnects) for a VPN value; the setup
-Job reads the Usenet values every time `lab apply arr` runs it. A project slug or environment
-other than `homelab`/`prod` goes in `k8s/cluster.env`.
+when they restart. Nothing restarts them for you: after changing a value in `/vpn`, run
+`kubectl -n media rollout restart deploy/downloads` (the VPN reconnects); the media setup
+Job reads `/usenet` every time `lab apply arr` runs it (the operator copies it within a minute,
+so right after creating `/usenet` an apply may still log no news server: apply again). A project
+slug or environment other than `homelab`/`prod` goes in `k8s/cluster.env`.
 
 ## 5. First use of each app
 
@@ -268,11 +269,11 @@ qBittorrent and NZBGet behind the VPN, Jellyfin and Audiobookshelf. Sign in with
 
 1. In Proton: Downloads → WireGuard configuration, GNU/Linux, turn on **NAT-PMP (Port
    Forwarding)**, pick a P2P server and create it. Copy the `PrivateKey` (shown once).
-2. In Infisical ([4](#4-secrets-in-infisical)) create the folder `/arr` and add `WIREGUARD_PRIVATE_KEY`
-   (and, if you have a Usenet provider, the `USENET_*` secrets). Fill in `k8s/apps/arr/secrets.env`
+2. In Infisical ([4](#4-secrets-in-infisical)) create the folder `/vpn` with `WIREGUARD_PRIVATE_KEY`
+   and, if you have a Usenet provider, the folder `/usenet` with the `USENET_*` secrets. Fill in `k8s/apps/arr/secrets.env`
    (one login, the Prowlarr and HolyArrs keys; the commands to make the keys are in
    `secrets.env.example`) and run `lab apply jellyfin arr`. `arr` is skipped until the
-   Infisical operator is configured and `/arr` holds the VPN key.
+   Infisical operator is configured and `/vpn` holds the VPN key.
 3. Read the setup Job's log. It ends with `done: N changes` and fails with the reason when something
    could not be set up:
 
@@ -350,9 +351,10 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
    ```
 
 3. Copy the VPN key and the Usenet settings into Infisical; they now live there, not in
-   `secrets.env`. In Infisical ([4](#4-secrets-in-infisical)) create the folder `/arr` in `prod` and
+   `secrets.env`. In Infisical ([4](#4-secrets-in-infisical)) create in `prod` the folder `/vpn` and
    copy the CURRENT values from `k8s/apps/arr/secrets.env` into it exactly: `WIREGUARD_PRIVATE_KEY`,
-   and `SERVER_COUNTRIES` and the `USENET_*` ones if set. Never generate a new WireGuard key.
+   and `SERVER_COUNTRIES` if set. If `USENET_*` lines are set, copy them the same way into a folder
+   `/usenet`. Never generate a new WireGuard key.
 4. Save a copy of `secrets.env` outside the repo (step 7 deletes it):
 
    ```bash
