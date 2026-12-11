@@ -90,7 +90,7 @@ func (l *Lab) clusterChecks(env *Env) []Check {
 	checks := []Check{{"kubeconfig", OK, fmt.Sprintf("%s, context %s", files, kubeContext)}}
 	version, err := l.Kube.ServerVersion()
 	if err != nil {
-		return append(checks, Check{"api server", Fail, fmt.Sprintf("no answer within %s: %v", apiTimeout, err)})
+		return append(checks, failure("api server", err))
 	}
 	checks = append(checks, Check{"api server", OK, "answers, " + version})
 	if want := env.Get("K3S_VERSION"); want != "" {
