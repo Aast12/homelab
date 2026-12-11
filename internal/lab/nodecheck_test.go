@@ -81,7 +81,7 @@ func TestNodeChecksDecisions(t *testing.T) {
 		{"vip off subnet", "address", func(f Facts, _ *NodeInput) { f["addrs"] = "203.0.113.5/24" }, Warn, "same network"},
 		{"vip on a second subnet", "address", func(f Facts, _ *NodeInput) { f["addrs"] = "203.0.113.5/24 192.0.2.60/24" }, OK, "not CLUSTER_VIP"},
 		{"no vip set", "address", func(_ Facts, in *NodeInput) { in.VIP = netip.Addr{} }, OK, "not set"},
-		{"no addresses", "address", func(f Facts, _ *NodeInput) { f["addrs"] = "not-an-address ::1/128" }, Warn, "could not tell"},
+		{"no addresses", "address", func(f Facts, _ *NodeInput) { f["addrs"] = "not-an-address ::1/128" }, Warn, "iproute2"},
 		{"time off", "time sync", func(f Facts, _ *NodeInput) { f["ntp"] = "no" }, Warn, "set-ntp"},
 		{"time unknown", "time sync", func(f Facts, _ *NodeInput) { f["ntp"] = "" }, Warn, "could not tell"},
 		{"swap on", "swap", func(f Facts, _ *NodeInput) { f["swap_lines"] = "2" }, Warn, "swapoff"},
