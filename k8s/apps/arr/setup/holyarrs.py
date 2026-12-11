@@ -51,8 +51,11 @@ changed = 0
 failures = []
 
 
+SEEN_TOKENS = set()  # Jellyfin API keys read at run time
+
+
 def redact(text):
-    for secret in (PASSWORD, PROWLARR_KEY, HOLYARRS_KEY, USENET["PASSWORD"]):
+    for secret in (PASSWORD, PROWLARR_KEY, HOLYARRS_KEY, USENET["PASSWORD"], *SEEN_TOKENS):
         if secret:
             text = text.replace(secret, "***")
     return text
@@ -313,10 +316,12 @@ def jellyfin_key(jf):
         return keys, next((k for k in keys if k.get("AppName") == "HolyArrs"), None)
 
     keys, key = find()
+    SEEN_TOKENS.update(k["AccessToken"] for k in keys if isinstance(k.get("AccessToken"), str) and k["AccessToken"])
     made = key is None
     if made:
         jf.post("/Auth/Keys?app=HolyArrs")
         keys, key = find()
+        SEEN_TOKENS.update(k["AccessToken"] for k in keys if isinstance(k.get("AccessToken"), str) and k["AccessToken"])
     if key is None or not isinstance(key.get("AccessToken"), str) or not key["AccessToken"]:
         raise Failure("Jellyfin has no API key named HolyArrs")
     note("jellyfin", "API key HolyArrs", made)

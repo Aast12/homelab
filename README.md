@@ -123,7 +123,7 @@ qBittorrent and NZBGet behind the VPN, Jellyfin and Audiobookshelf. Sign in with
    could not be set up:
 
    ```bash
-   kubectl -n media logs job/holyarrs-setup --ignore-not-found
+   kubectl -n media logs job/holyarrs-setup
    ```
 
 Every `k8s/lab.sh apply arr` runs the `holyarrs-setup` Job (`k8s/apps/arr/setup/holyarrs.py`). It
@@ -205,7 +205,7 @@ the merged default branch with `k8s/apps/arr/secrets.env` in place.
 
    ```bash
    k8s/lab.sh apply arr
-   kubectl -n media logs job/holyarrs-setup --ignore-not-found
+   kubectl -n media logs job/holyarrs-setup
    k8s/lab.sh apply windmill
    ```
 
