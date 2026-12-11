@@ -402,6 +402,7 @@ func sshFailure(target, stderr string, err error) string {
 			break
 		}
 	}
+	msg = strings.TrimRight(msg, ".")
 	if strings.Contains(msg, "Permission denied") {
 		return msg + ": log in with a key; copy yours with `ssh-copy-id " + target + "`"
 	}
