@@ -1,4 +1,4 @@
-# Runs on every `lab.sh apply windmill`: workspace, folder, variables, the finance scripts and the upload token (see publish.py).
+# Runs on every `lab apply windmill`: workspace, folder, variables, the finance scripts and the upload token (see publish.py).
 apiVersion: v1
 kind: ServiceAccount
 metadata:

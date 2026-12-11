@@ -2,7 +2,7 @@
 
 The official Helm chart runs the Community server and one worker. PostgreSQL holds the workspaces,
 encrypted variables, script versions, queued inputs and run history; it is the only volume.
-`k8s/lab.sh apply windmill` installs it, creates the database password and the `windmill-superadmin`
+`lab apply windmill` installs it, creates the database password and the `windmill-superadmin`
 Secret once, and runs the `windmill-publish` job, which creates the `homelab` workspace, copies the values of the
 `nubank-import` and `briq-import` Secrets into variables, publishes the scripts of `f/finance` and keeps the Secret
 `sure-upload-token`: a token that can only run `f/finance/sure_import` and read its runs, which the `sure-upload`

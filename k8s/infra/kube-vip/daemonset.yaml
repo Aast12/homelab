@@ -1,7 +1,7 @@
 # kube-vip gives the cluster one floating address, CLUSTER_VIP from
 # k8s/cluster.env. One node holds it at a time (leader election) and another
 # takes over if that node goes down, so the Pi can always forward to the same
-# address. It replaces k3s's ServiceLB, which `lab.sh node server` disables.
+# address. It replaces k3s's ServiceLB, which `lab node add server` disables.
 # Generated with `kube-vip manifest daemonset --services --inCluster --arp
 # --servicesElection`, v1.3.1. The interface is the one with the default route.
 apiVersion: apps/v1

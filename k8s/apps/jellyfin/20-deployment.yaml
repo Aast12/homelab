@@ -19,7 +19,7 @@ spec:
       labels:
         app.kubernetes.io/name: jellyfin
     spec:
-      # media nodes only: `lab.sh node <type> --media <host>` makes one
+      # media nodes only: `lab node add <type> --media <host>` makes one
       nodeSelector:
         lab.alamst.me/media: "true"
       containers:
