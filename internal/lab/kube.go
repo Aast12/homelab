@@ -57,6 +57,14 @@ func (k *Kube) inNamespace(ns string) *Kube {
 	return &Kube{Flags: flags, Out: k.Out, Err: k.Err, factory: cmdutil.NewFactory(flags)}
 }
 
+// forgetResourceTypes makes the next calls discover the cluster's resource
+// types anew, so types installed since the last discovery are found.
+func (k *Kube) forgetResourceTypes() {
+	flags := genericclioptions.NewConfigFlags(false)
+	flags.KubeConfig, flags.Context = k.Flags.KubeConfig, k.Flags.Context
+	k.factory = cmdutil.NewFactory(flags)
+}
+
 // Clientset returns a typed client for the cluster.
 func (k *Kube) Clientset() (kubernetes.Interface, error) {
 	return k.factory.KubernetesClientSet()
@@ -81,29 +89,30 @@ func writeTemp(manifest []byte) (string, error) {
 
 // Apply applies the manifest client-side, like `kubectl apply -f`, and
 // retries while resource types that the manifest itself installs are not
-// there yet. Each line kubectl prints goes to Out, indented.
-func (k *Kube) Apply(manifest []byte) error {
+// there yet. Each line kubectl prints goes to out, indented.
+func (k *Kube) Apply(manifest []byte, out io.Writer) error {
 	for tries := 0; ; tries++ {
-		out, err := k.applyOnce(manifest)
+		printed, err := k.applyOnce(manifest)
 		if err == nil {
-			k.printIndented(out)
+			printIndented(out, printed)
 			return nil
 		}
-		out += err.Error()
-		if crdMissing.MatchString(out) && tries < crdRetries {
+		printed += err.Error()
+		if crdMissing.MatchString(printed) && tries < crdRetries {
 			fmt.Fprintln(k.Err, "  waiting for resource types to be installed...")
 			time.Sleep(crdRetryInterval)
+			k.forgetResourceTypes()
 			continue
 		}
-		fmt.Fprintln(k.Err, strings.TrimRight(out, "\n"))
+		fmt.Fprintln(k.Err, strings.TrimRight(printed, "\n"))
 		return fmt.Errorf("apply failed")
 	}
 }
 
-func (k *Kube) printIndented(out string) {
-	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+func printIndented(w io.Writer, text string) {
+	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 		if line != "" {
-			fmt.Fprintln(k.Out, "  "+line)
+			fmt.Fprintln(w, "  "+line)
 		}
 	}
 }
@@ -143,7 +152,8 @@ func (k *Kube) DeleteRunOnApply(manifest []byte) error {
 	selector, ignore, wait := runOnApplySelector, true, true
 	*flags.FileNameFlags.Filenames = []string{file}
 	flags.LabelSelector, flags.IgnoreNotFound, flags.Wait = &selector, &ignore, &wait
-	dyn, err := k.factory.DynamicClient()
+	f := k.factory
+	dyn, err := f.DynamicClient()
 	if err != nil {
 		return err
 	}
@@ -153,13 +163,13 @@ func (k *Kube) DeleteRunOnApply(manifest []byte) error {
 	}
 	cmd := &cobra.Command{Use: "delete"}
 	cmdutil.AddDryRunFlag(cmd)
-	if err := opts.Complete(k.factory, nil, cmd); err != nil {
+	if err := opts.Complete(f, nil, cmd); err != nil {
 		return err
 	}
 	if err := opts.Validate(); err != nil {
 		return err
 	}
-	return opts.RunDelete(k.factory)
+	return opts.RunDelete(f)
 }
 
 // SecretValue returns the value of key in a Secret, ok false when the Secret
@@ -359,11 +369,12 @@ type SyncedTarget struct {
 // LiveSyncTargets reads the objects of the manifest from the cluster and
 // returns each one's required keys and target Secrets (as namespace/name).
 func (k *Kube) LiveSyncTargets(manifest []byte, timeout time.Duration) ([]SyncedTarget, error) {
-	dyn, err := k.factory.DynamicClient()
+	f := k.factory
+	dyn, err := f.DynamicClient()
 	if err != nil {
 		return nil, err
 	}
-	mapper, err := k.factory.ToRESTMapper()
+	mapper, err := f.ToRESTMapper()
 	if err != nil {
 		return nil, err
 	}

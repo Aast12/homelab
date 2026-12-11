@@ -152,7 +152,7 @@ func (l *Lab) applyDir(dir string, vars map[string]string) error {
 		return err
 	}
 	_ = l.Kube.DeleteRunOnApply(manifest)
-	return l.Kube.Apply(manifest)
+	return l.Kube.Apply(manifest, l.Out)
 }
 
 // awaitSyncedSecrets applies the folder's infisical-secret.yaml alone and
@@ -165,8 +165,7 @@ func (l *Lab) awaitSyncedSecrets(dir string, vars map[string]string) string {
 		return err.Error()
 	}
 	manifest := Substitute(raw, vars)
-	quiet := &Kube{Flags: l.Kube.Flags, Out: io.Discard, Err: l.Err, factory: l.Kube.factory}
-	if err := quiet.Apply(manifest); err != nil {
+	if err := l.Kube.Apply(manifest, io.Discard); err != nil {
 		return "its infisical-secret.yaml did not apply"
 	}
 	deadline := time.Now().Add(awaitTimeout)
