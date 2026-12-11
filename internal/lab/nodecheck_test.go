@@ -74,6 +74,7 @@ func TestMachineChecksDecisions(t *testing.T) {
 		{"k3s older", "k3s", func(f facts, _ *nodeInput) { f["k3s_units"], f["k3s_version"] = "k3s-agent", "v1.1.0+k3s1" }, Warn, "node add will change it"},
 		{"k3s both units", "k3s", func(f facts, _ *nodeInput) { f["k3s_units"] = "k3s k3s-agent" }, Fail, "uninstall"},
 		{"control plane unreachable", "control plane", func(f facts, _ *nodeInput) { f["server_reach"] = "no" }, Fail, "6443"},
+		{"control plane unreachable, own addresses unknown", "control plane", func(f facts, _ *nodeInput) { f["server_reach"], f["addrs"] = "no", "" }, Warn, "iproute2"},
 		{"control plane unknown", "control plane", func(f facts, _ *nodeInput) { f["server_reach"] = "unknown" }, Warn, "could not tell"},
 		{"is the server by address", "control plane", func(f facts, in *nodeInput) { f["server_reach"], in.Server = "no", "192.0.2.50" }, OK, "this machine"},
 		{"is the server by name", "control plane", func(f facts, in *nodeInput) { f["server_reach"], in.Server = "no", "NEWBOX" }, OK, "this machine"},
@@ -169,6 +170,10 @@ func TestSSHFailureAdvice(t *testing.T) {
 	if !strings.Contains(other, "Connection refused") || !strings.Contains(other, "sshd runs") {
 		t.Errorf("other = %q", other)
 	}
+	changed := sshFailure("me@box", "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\n", errString("x"))
+	if !strings.Contains(changed, "accept its host key") {
+		t.Errorf("changed = %q", changed)
+	}
 	hostKey := sshFailure("me@box", "Host key verification failed.\n", errString("x"))
 	if !strings.Contains(hostKey, "ssh me@box") || !strings.Contains(hostKey, "host key") {
 		t.Errorf("hostKey = %q", hostKey)
@@ -248,6 +253,8 @@ func TestProbeReachNeverClaimsUnreachableFromAnNcUsageError(t *testing.T) {
 		{"nc exit 2", "exit 2", "exit 0", "yes"},
 		{"nc without -z", "echo \"nc: invalid option -- 'z'\" >&2; exit 1", "exit 0", "yes"},
 		{"nc usage text", "echo 'usage: nc [-h]' >&2; exit 1", "exit 0", "yes"},
+		{"curl connect timeout", "exit 64", "printf 0.000000; exit 28", "no"},
+		{"curl slow answer after connecting", "exit 64", "printf 0.120000; exit 28", "yes"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

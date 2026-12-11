@@ -204,6 +204,9 @@ func controlPlaneCheck(f facts, in nodeInput) Check {
 		if _, err := netip.ParseAddr(in.Server); err != nil {
 			return Check{name, Warn, "nothing answers K3S_SERVER on 6443/tcp: fine if this machine is to be the first server and has another name; otherwise check that the server is up and that no firewall blocks it"}
 		}
+		if len(addrs) == 0 {
+			return Check{name, Warn, "nothing answers K3S_SERVER on 6443/tcp, and this machine's addresses could not be read to tell whether it is K3S_SERVER: install iproute2 and check again"}
+		}
 		return Check{name, Fail, "cannot reach K3S_SERVER on 6443/tcp: check K3S_SERVER, that the server is up and that no firewall or network separation blocks it; if this machine is to be the control plane, K3S_SERVER must be its own address"}
 	}
 	return unknown(name, "whether K3S_SERVER answers on 6443")
@@ -376,9 +379,9 @@ func sshFailure(target, stderr string, err error) string {
 	}
 	msg = strings.TrimRight(msg, ".")
 	switch {
-	case strings.Contains(msg, "Host key verification failed"):
-		return msg + ": ssh to the machine once by hand (`ssh " + target + "`) to check and accept its host key, then run the check again"
-	case strings.Contains(msg, "Permission denied"):
+	case strings.Contains(stderr, "Host key verification failed"):
+		return "Host key verification failed: ssh to the machine once by hand (`ssh " + target + "`) to check and accept its host key, then run the check again"
+	case strings.Contains(stderr, "Permission denied"):
 		return msg + ": log in with a key; copy yours with `ssh-copy-id " + target + "`"
 	}
 	return msg + ": check the address, that sshd runs on the machine and that your key is accepted"

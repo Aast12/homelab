@@ -47,9 +47,15 @@ if has nc; then
 	esac
 fi
 if [ "$reach" = unknown ] && has curl; then
-	curl -sk --connect-timeout 3 --max-time 6 -o /dev/null "https://$server:$port" </dev/null >/dev/null 2>&1
+	connected=$(curl -sk --connect-timeout 3 --max-time 6 -o /dev/null -w '%{time_connect}' "https://$server:$port" </dev/null 2>/dev/null)
 	case $? in
-	6 | 7 | 28) reach=no ;;
+	6 | 7) reach=no ;;
+	28)
+		case $connected in
+		'' | 0 | 0.0 | 0.00*) reach=no ;;
+		*) reach=yes ;;
+		esac
+		;;
 	*) reach=yes ;;
 	esac
 fi
