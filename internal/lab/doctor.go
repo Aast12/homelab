@@ -22,6 +22,9 @@ func Doctor(wd string, kube *Kube) []Check {
 		return []Check{failure("repo", err)}
 	}
 	checks := []Check{{"repo", OK, root}}
+	if exe, err := os.Executable(); err == nil {
+		checks = append(checks, pathCheck(exe, exec.LookPath))
+	}
 	l := &Lab{Root: root, Kube: kube}
 
 	env, envChecks := l.envChecks()
@@ -132,4 +135,25 @@ func (l *Lab) configChecks() []Check {
 		}
 	}
 	return checks
+}
+
+// installHint installs lab into ~/.local/bin, which is usually on PATH.
+const installHint = "install it with `GOBIN=\"$HOME/.local/bin\" go install ./cmd/lab` from the repository, or add its folder to PATH"
+
+// pathCheck warns when typing lab would not run the binary at exe.
+func pathCheck(exe string, lookPath func(string) (string, error)) Check {
+	found, err := lookPath("lab")
+	if err != nil {
+		return Check{"lab on PATH", Warn, "no lab on PATH (this one is " + exe + "): " + installHint}
+	}
+	if sameFile(found, exe) {
+		return Check{"lab on PATH", OK, found}
+	}
+	return Check{"lab on PATH", Warn, "typing lab runs " + found + ", not this one (" + exe + "): reinstall or reorder PATH"}
+}
+
+func sameFile(a, b string) bool {
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }

@@ -410,12 +410,21 @@ func sshFailure(target, stderr string, err error) string {
 	}
 	msg = strings.TrimRight(msg, ".")
 	switch {
+	case strings.Contains(stderr, "REMOTE HOST IDENTIFICATION HAS CHANGED"):
+		return "the machine's host key changed since you last connected: if you reinstalled it, drop the old key with `ssh-keygen -R " + sshHost(target) + "` and run `ssh " + target + "` once to accept the new one; if you did not, a different machine answers at this address"
+	case strings.Contains(stderr, "Could not resolve hostname"):
+		return msg + ": the name does not resolve from this machine; use the machine's IP address or a Host alias in ~/.ssh/config"
 	case strings.Contains(stderr, "Host key verification failed"):
 		return "Host key verification failed: ssh to the machine once by hand (`ssh " + target + "`) to check and accept its host key, then run the check again"
 	case strings.Contains(stderr, "Permission denied"):
 		return msg + ": log in with a key; copy yours with `ssh-copy-id " + target + "`"
 	}
 	return msg + ": check the address, that sshd runs on the machine and that your key is accepted"
+}
+
+// sshHost is the host part of an ssh target such as user@host.
+func sshHost(target string) string {
+	return target[strings.LastIndex(target, "@")+1:]
 }
 
 // CheckNode reports what the machine at target still needs before node add.
