@@ -29,6 +29,7 @@ class Fake:
         self.tests_ok = {"qbittorrent": True, "nzbget": True, "jellyfin": True}
         self.override = {}
         self.check_heals = True
+        self.link_heals = True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -78,18 +79,21 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/bridges":
             if method == "GET":
                 return self.reply(200, {"bridges": fake.bridges})
-            self.server.next_id += 1
-            fake.bridges.append({"id": self.server.next_id, "kind": body["kind"], "url": body["url"],
+            old = next((b for b in fake.bridges if b["url"] == body["url"]), None)
+            if old is not None:
+                if not body.get("new_keys"):
+                    return self.reply(409, {"error": "HolyArrs already has an arr key for this.", "need": "keys"})
+                if fake.link_heals:
+                    old.update(callback_url=body["callback_url"], last_error=None)
+                return self.reply(201, old)
+            fake.bridges.append({"id": len(fake.bridges) + 1, "kind": body["kind"], "url": body["url"],
                                  "callback_url": body["callback_url"], "last_error": None})
             return self.reply(201, fake.bridges[-1])
-        if route.startswith("/bridges/"):
+        if route.startswith("/bridges/") and route.endswith("/check"):
             row = next(b for b in fake.bridges if f"/{b['id']}" == route[len("/bridges"):].split("/check")[0])
-            if route.endswith("/check"):
-                if fake.check_heals:
-                    row["last_error"] = None
-                return self.reply(200, {"ok": row["last_error"] is None})
-            fake.bridges.remove(row)
-            return self.reply(204)
+            if fake.check_heals:
+                row["last_error"] = None
+            return self.reply(200, {"bridge": row})
         if route == "/media-servers":
             if method == "GET":
                 return self.reply(200, {"media_servers": fake.servers})
@@ -148,7 +152,6 @@ class HolyArrsSetup(unittest.TestCase):
     def setUpClass(cls):
         cls.server = serve(Handler)
         cls.server.fake = Fake()
-        cls.server.next_id = 0
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
 
     @classmethod
@@ -217,6 +220,9 @@ class HolyArrsSetup(unittest.TestCase):
         self.assertEqual(self.fake.downloaders[0]["path_map"], [{"theirs": "/data/torrents", "ours": "/data/torrents"}])
         self.assertTrue(self.fake.servers[0]["allow_local_network"])
 
+    def bridge_writes(self):
+        return [(m, p) for m, p, *_ in self.fake.calls if "/bridges" in p and m != "GET"]
+
     def test_a_prowlarr_link_with_an_error_is_checked_and_not_added_again(self):
         self.run_job()
         self.fake.bridges[0]["last_error"] = "refused"
@@ -224,22 +230,22 @@ class HolyArrsSetup(unittest.TestCase):
         module, code, out = self.run_job()
         self.assertEqual((code, module.changed, len(self.fake.bridges)), (None, 1, 1), out)
         self.assertIsNone(self.fake.bridges[0]["last_error"])
-        self.assertEqual([(m, p) for m, p, *_ in self.fake.calls if "/bridges" in p and m != "GET"],
-                         [("POST", f"/api/v1/bridges/{self.fake.bridges[0]['id']}/check")])
+        self.assertEqual(self.bridge_writes(), [("POST", "/api/v1/bridges/1/check")])
         again, code, out = self.run_job()
         self.assertEqual(again.changed, 0, out)
 
-    def test_a_prowlarr_link_that_stays_broken_is_replaced_not_duplicated(self):
+    def test_a_prowlarr_link_that_stays_broken_is_made_again_in_place(self):
         self.run_job()
         self.fake.bridges[0]["last_error"] = "refused"
         self.fake.check_heals = False
-        old = self.fake.bridges[0]["id"]
+        self.fake.calls.clear()
         module, code, out = self.run_job()
         self.assertEqual((code, module.changed, len(self.fake.bridges)), (None, 1, 1), out)
-        self.assertNotEqual(self.fake.bridges[0]["id"], old)
+        self.assertEqual(self.bridge_writes(), [("POST", "/api/v1/bridges/1/check"), ("POST", "/api/v1/bridges")])
+        self.assertEqual(self.fake.bridges[0]["id"], 1)
         self.assertIsNone(self.fake.bridges[0]["last_error"])
 
-    def test_a_prowlarr_link_with_another_callback_is_replaced_not_duplicated(self):
+    def test_a_prowlarr_link_with_another_callback_is_repaired_without_a_second_row(self):
         self.run_job()
         self.fake.bridges[0]["callback_url"] = "http://elsewhere"
         module, code, out = self.run_job()
@@ -247,6 +253,15 @@ class HolyArrsSetup(unittest.TestCase):
         self.assertEqual(self.fake.bridges[0]["callback_url"], "http://holyarrs")
         again, code, out = self.run_job()
         self.assertEqual(again.changed, 0, out)
+
+    def test_a_prowlarr_link_that_cannot_be_repaired_fails_the_job(self):
+        self.run_job()
+        self.fake.bridges[0]["last_error"] = "refused"
+        self.fake.check_heals = self.fake.link_heals = False
+        module, code, out = self.run_job()
+        self.assertIn("still not working", code)
+        self.assertEqual(len(self.fake.bridges), 1)
+        self.assertEqual(len(self.fake.servers), 1)
 
     def test_a_stored_sign_in_that_stopped_working_is_written_again(self):
         self.run_job()

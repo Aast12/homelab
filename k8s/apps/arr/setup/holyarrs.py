@@ -113,9 +113,6 @@ class Client:
     def put(self, path, body=None):
         return self.call("PUT", path, body)
 
-    def delete(self, path):
-        return self.call("DELETE", path)
-
 
 def rows(answer, key):
     found = answer.get(key) if isinstance(answer, dict) else None
@@ -210,17 +207,22 @@ def prowlarr(ha):
         have = rows(ha.get("/bridges"), "bridges")
         return next((r for r in have if r.get("kind") == "prowlarr" and same_url(r.get("url"), PROWLARR)), None)
 
+    def link():
+        record(ha.post("/bridges", {"kind": "prowlarr", "url": PROWLARR, "key": PROWLARR_KEY,
+                                    "callback_url": CALLBACK, "new_keys": True}), "the Prowlarr link")
+
     row = find()
     ok = row is not None and bridge_ok(row)
-    if row is not None and not ok:
+    if row is None:
+        link()
+    elif not ok:
         ha.post(f"/bridges/{record(row, 'the Prowlarr link')['id']}/check")
         row = find()
-        if row is not None and not bridge_ok(row):
-            ha.delete(f"/bridges/{record(row, 'the Prowlarr link')['id']}")
-            row = None
-    if row is None:
-        record(ha.post("/bridges", {"kind": "prowlarr", "url": PROWLARR, "key": PROWLARR_KEY,
-                                    "callback_url": CALLBACK}), "the Prowlarr link")
+        if row is None or not bridge_ok(row):
+            link()
+            row = find()
+            if row is None or not bridge_ok(row):
+                raise Failure("the Prowlarr link is still not working after it was made again")
     note("holyarrs", "Prowlarr as search Source", not ok)
 
 
